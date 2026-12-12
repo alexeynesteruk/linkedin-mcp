@@ -1,10 +1,22 @@
 # Slim LinkedIn MCP for the router VM.
 # Attaches to the existing agent-chrome over CDP. Does not install Chromium,
 # Xvfb, or noVNC — those would duplicate agent-chrome and waste the 8 GB cap.
-FROM python:3.13-slim-bookworm
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS python-base
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+FROM python-base AS builder
+COPY --from=ghcr.io/astral-sh/uv:latest@sha256:b485bd65cc2cf1c9a93b3554012c9c3778cf7b1b5fd3d3096ce9e1226c97e1e6 /uv /bin/
+WORKDIR /app
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-install-project --no-dev --no-editable --compile-bytecode
 
+COPY build-constraints.txt LICENSE NOTICE ./
+COPY linkedin_mcp_server/ ./linkedin_mcp_server/
+RUN uv pip install --python /app/.venv/bin/python --no-deps --compile-bytecode \
+    --build-constraints build-constraints.txt .
+
+# Preserve the absolute venv path in both stages. The runtime needs no uv cache,
+# development files, or second copy of the source tree.
+FROM python-base
 RUN groupadd --gid 1600 mcp \
     && useradd --uid 1600 --gid 1600 --no-create-home --home-dir /data \
         --shell /usr/sbin/nologin mcp \
@@ -12,13 +24,7 @@ RUN groupadd --gid 1600 mcp \
     && chown 1600:1600 /data
 
 WORKDIR /app
-
-COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --frozen --no-install-project --no-dev --no-editable --compile-bytecode
-
-COPY . .
-RUN uv pip install --python /app/.venv/bin/python --no-deps --compile-bytecode \
-    --build-constraints build-constraints.txt .
+COPY --from=builder /app/.venv /app/.venv
 
 ENV PATH="/app/.venv/bin:$PATH" \
     HOME=/data \
@@ -27,8 +33,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     LINKEDIN_TRACE_MODE=off \
     LINKEDIN_MCP_CHECK_FOR_UPDATES=off
 
-COPY docker-entrypoint-cdp.sh /usr/local/bin/linkedin-cdp-entrypoint
-RUN chmod 755 /usr/local/bin/linkedin-cdp-entrypoint
+COPY --chmod=0755 docker-entrypoint-cdp.sh /usr/local/bin/linkedin-cdp-entrypoint
 
 USER 1600:1600
 
