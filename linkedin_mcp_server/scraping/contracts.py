@@ -137,15 +137,29 @@ def _unify_line_breaks(message: str) -> str:
     return message.replace("\r\n", "\n")
 
 
+def _has_control_characters(text: str) -> bool:
+    return any(
+        (ord(character) < 32 and character != "\n") or ord(character) == 127
+        for character in text
+    )
+
+
+def invalid_note_reason(note: str) -> str | None:
+    """Check a supplied invitation note before opening the profile."""
+    text = _unify_line_breaks(note)
+    if not text.strip():
+        return "Note must contain non-whitespace characters."
+    if _has_control_characters(text) or any(c in text for c in "\u0085\u2028\u2029"):
+        return "Note must not contain control characters other than line breaks."
+    return None
+
+
 def _invalid_message_reason(message: str) -> str | None:
     """Why a message may not reach the composer, or ``None`` when it may."""
     text = _unify_line_breaks(message)
     if not text.strip():
         return "Message must contain non-whitespace characters."
-    if any(
-        (ord(character) < 32 and character != "\n") or ord(character) == 127
-        for character in text
-    ):
+    if _has_control_characters(text):
         # A line break is the one control a message may carry (#441), and the
         # page JS enters it as the editor's line-break command, never as a key
         # (see message_sender._MESSAGE_COMPOSER_WRITE_JS). Every other C0

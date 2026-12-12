@@ -58,13 +58,13 @@ Use code <strong>FOUNDING20</strong> for 20% off your first year <a href="https:
 | `get_person_profile` | Read profile sections such as experience, education, skills, projects and posts. |
 | `get_my_profile` | Read your own profile using the same selectable sections. |
 | `get_my_analytics` | Read your own analytics dashboards: content, audience, top posts, profile views and search appearances, with an optional time range. |
-| `connect_with_person` | Send or accept a connection request, with an optional note. A note the invite dialog cannot hold whole (200 characters without Premium, 300 with) returns `note_too_long` with the limit, and a profile that only accepts an invitation with a note returns `note_required`; nothing is sent in either case. |
+| `connect_with_person` | Send or accept a connection request. Omit the note or pass `""` to proceed without one. The tool rejects whitespace-only notes and disallowed control characters before opening the profile. A note the invite dialog cannot hold whole (200 characters without Premium, 300 with) returns `note_too_long` with the limit, and a profile that only accepts an invitation with a note returns `note_required`; nothing is sent in either case. |
 | `get_sidebar_profiles` | Find recommended profile links in a person's sidebar. |
 | `get_pending_invitations` | List pending received or sent connection invitations, with full invitation notes. |
 | `withdraw_invitation` | Withdraw a sent connection request, only after a fresh read shows it pending. |
 | `get_inbox` | List recent messaging conversations from your LinkedIn inbox, optionally filtered (`inbox_filter`: unread, jobs, connections, inmail, starred). |
 | `get_conversation` | Read a conversation by username or thread ID. |
-| `search_conversations` | Search messages by keyword across your conversations. |
+| `search_conversations` | Search messages by a nonblank keyword across your conversations. |
 | `send_message` | Send after confirmation. Pass `thread_id` to reply inside an existing thread, recruiter and InMail threads included; without it, targeting a profile may start a separate DM instead ([#483](https://github.com/stickerdaniel/linkedin-mcp-server/issues/483)). Multi-paragraph messages keep their line breaks and leave as one message: each break is typed as a line break, never as Enter ([#441](https://github.com/stickerdaniel/linkedin-mcp-server/issues/441)). |
 | `get_company_profile` | Read posts and jobs; about references can include a `company_urn` for the `currentCompany` search facet. |
 | `get_company_posts` | Read recent posts published on a company's LinkedIn page. |
@@ -73,7 +73,7 @@ Use code <strong>FOUNDING20</strong> for 20% off your first year <a href="https:
 | `search_jobs` | Find LinkedIn job postings by keyword and location. Optional `output_path`/`output_mode` save the result under `~/.linkedin-mcp/exports`. |
 | `get_saved_jobs` | List the job postings you have saved on LinkedIn. Optional `output_path`/`output_mode` save the result under `~/.linkedin-mcp/exports`. |
 | `search_people` | Search by keyword, location, connection degree or company; `geo_urn` applies LinkedIn's Locations facet and `max_pages` walks up to 10 result pages. |
-| `get_job_details` | Read the details of a LinkedIn job posting by its job ID. Optional `output_path`/`output_mode` save the result under `~/.linkedin-mcp/exports`. |
+| `get_job_details` | Read a job by ID, posting URL, or a LinkedIn search or collection link with one selected job (`currentJobId`). Optional `output_path`/`output_mode` save the result under `~/.linkedin-mcp/exports`. |
 | `get_feed` | Read recent home-feed posts, with links in `references`. |
 | `get_post_comments` | Read one post permalink with its paginated comment thread and replies. |
 | `search_posts` | Search posts by keyword with optional recency filters; `references` contains unordered candidate post links. |

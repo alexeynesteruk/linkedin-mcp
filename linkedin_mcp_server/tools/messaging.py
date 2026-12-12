@@ -244,6 +244,8 @@ def register_messaging_tools(
             the search opened a conversation and returned no text).
         """
         try:
+            if not keywords.strip():
+                raise InvalidReferenceError("keywords must not be blank")
             extractor = await get_ready_extractor(ctx, tool_name="search_conversations")
             logger.info(
                 "Searching conversations: keywords='%s', limit=%d", keywords, limit

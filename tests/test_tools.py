@@ -105,6 +105,26 @@ def serve_extractor(monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], AsyncMoc
         ),
         (
             "person",
+            "connect_with_person",
+            {"linkedin_username": "alice", "note": "  \n "},
+            "Note must contain non-whitespace characters",
+        ),
+        (
+            "person",
+            "connect_with_person",
+            {"linkedin_username": "alice", "note": "Hi\x00there"},
+            "Note must not contain control characters",
+        ),
+        (
+            "person",
+            "connect_with_person",
+            {"linkedin_username": "alice", "note": "Hi\u2028there"},
+            "Note must not contain control characters",
+        ),
+        ("messaging", "search_conversations", {"keywords": "   "}, "keywords"),
+        ("messaging", "search_conversations", {"keywords": ""}, "keywords"),
+        (
+            "person",
             "get_sidebar_profiles",
             {"linkedin_username": "/feed/"},
             "not a personal profile",
@@ -945,7 +965,10 @@ class TestPersonTool:
             note="Let us connect.",
         )
 
-    async def test_connect_with_person_no_note(self, mock_context, serve_extractor):
+    @pytest.mark.parametrize("arguments", [{}, {"note": ""}])
+    async def test_connect_with_person_no_note(
+        self, mock_context, serve_extractor, arguments
+    ):
         expected = {
             "url": "https://www.linkedin.com/in/test-user/",
             "status": "connected",
@@ -964,12 +987,13 @@ class TestPersonTool:
         result = await tool_fn(
             "test-user",
             mock_context,
+            **arguments,
         )
 
         assert result["status"] == "connected"
         mock_extractor.connect_with_person.assert_awaited_once_with(
             "test-user",
-            note=None,
+            note=arguments.get("note"),
         )
 
     async def test_connect_with_person_custom_note_limit_reached(

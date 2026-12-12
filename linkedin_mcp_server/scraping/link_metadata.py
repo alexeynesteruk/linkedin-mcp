@@ -7,8 +7,8 @@ from typing import Literal, NotRequired, Required, TypedDict
 from urllib.parse import parse_qs, unquote, urlparse, urlunparse
 
 from linkedin_mcp_server.scraping.identifiers import (
+    job_id_from_listing,
     job_id_from_path,
-    job_id_from_search_query,
 )
 
 ReferenceKind = Literal[
@@ -340,17 +340,12 @@ def classify_link(href: str) -> tuple[ReferenceKind, str] | None:
     if match := _SCHOOL_PATH_RE.match(path):
         return "school", f"/school/{match.group(1)}/"
 
-    # Both job routes use the grammar normalize_job_id uses, so every job
+    # All job routes use the grammar normalize_job_id uses, so every job
     # reference emitted here is one a job tool accepts.
     if job_id := job_id_from_path(path):
         return "job", f"/jobs/view/{job_id}/"
-
-    # A job card that opens inside a search links to the search with the job
-    # selected rather than to the job, as the "More jobs" cards on a posting
-    # do. Without this every one of them was dropped.
-    if path.rstrip("/") in {"/jobs/search", "/jobs/search-results"}:
-        if job_id := job_id_from_search_query(parsed.query):
-            return "job", f"/jobs/view/{job_id}/"
+    if job_id := job_id_from_listing(path, parsed.query):
+        return "job", f"/jobs/view/{job_id}/"
 
     if match := _NEWSLETTER_PATH_RE.match(path):
         return "newsletter", f"/newsletters/{match.group(1)}/"

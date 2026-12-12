@@ -8,13 +8,13 @@ A Model Context Protocol (MCP) server that connects AI assistants to LinkedIn. A
 
 - **Profile Access**: Get detailed LinkedIn profile information including experience, education, skills, projects, certifications, and more
 - **Own Profile**: Fetch the authenticated user's own profile to give agents self-context
-- **Profile Connections**: Send connection requests or accept incoming ones, with optional notes
+- **Profile Connections**: Send or accept connection requests. Omit the note or pass `""` to proceed without one. Whitespace-only notes and disallowed control characters are refused
 - **Sidebar Profiles**: Extract profile URLs from the sidebar recommendation sections on a profile page ("More profiles for you", "Explore premium profiles", "People you may know")
-- **Messaging**: List the inbox, read a conversation by username or thread ID, search messages by keyword, and send a message with explicit confirmation, either as a reply inside an existing thread (by `thread_id`) or to a profile (profile-based send may open a separate DM rather than reply in an existing thread)
+- **Messaging**: List the inbox, read a conversation by username or thread ID, search messages by a nonblank keyword, and send a message with explicit confirmation, either as a reply inside an existing thread (by `thread_id`) or to a profile (profile-based send may open a separate DM rather than reply in an existing thread)
 - **Company Profiles**: Extract comprehensive company data, including the LinkedIn company URN id (used by LinkedIn's people-search `currentCompany` URL facet)
 - **Company Employees**: List employees at a company with optional keyword filtering
 - **Company Search**: Search for companies by keyword
-- **Job Details**: Retrieve job posting information
+- **Job Details**: Read a posting by ID, posting URL, or a search or collection link with one selected job
 - **Job Search**: Search for jobs with keywords and location filters
 - **Saved Jobs**: List job postings saved by the authenticated user
 - **People Search**: Search for people by keywords and location

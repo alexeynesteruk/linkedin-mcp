@@ -422,7 +422,8 @@ def parse_mountinfo(text: str) -> list[Mount]:
     parent's filesystem.
     """
     mounts: list[Mount] = []
-    for line in text.splitlines():
+    # Linux separates records with LF. Other line separators can occur in paths.
+    for line in text.split("\n"):
         if not line.strip():
             continue
         fields = line.split(" ")

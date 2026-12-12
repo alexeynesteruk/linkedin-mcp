@@ -1027,6 +1027,17 @@ class TestClassifyLink:
             "https://www.linkedin.com/jobs/search/?currentJobId=4458959237"
         ) == ("job", "/jobs/view/4458959237/")
 
+    def test_collection_links_only_identify_one_selected_linkedin_job(self):
+        collection = "https://www.linkedin.com/jobs/collections/recommended/"
+        assert classify_link(f"{collection}?currentJobId=42") == (
+            "job",
+            "/jobs/view/42/",
+        )
+        assert classify_link(f"{collection}?currentJobId=42&currentJobId=") is None
+        assert classify_link(f"{collection}other?currentJobId=42") is None
+        external = "https://example.org/jobs/collections/recommended/"
+        assert classify_link(f"{external}?currentJobId=42") == ("external", external)
+
     def test_a_search_link_without_a_selected_job_is_not_a_job(self):
         """The module's "See more jobs like this" link is a search, not a job."""
         assert (

@@ -575,6 +575,34 @@ class TestSluggedJobUrls:
         with pytest.raises(InvalidReferenceError):
             normalize_job_id("/jobs/search/?currentJobId=1&currentJobId=2")
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "/jobs/collections/recommended/?currentJobId=42",
+            "https://www.linkedin.com/jobs/collections/similar-jobs?currentJobId=42&trk=a",
+        ],
+    )
+    def test_a_job_selected_in_a_collection(self, url):
+        assert normalize_job_id(url) == "42"
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://linkedin.com.example.org/jobs/collections/recommended/?currentJobId=42",
+            "/jobs/collections/?currentJobId=42",
+            "/jobs/collections/a/b?currentJobId=42",
+            "/jobs/collections/a%2Fb?currentJobId=42",
+            "/jobs/collections/recommended/",
+            "/jobs/collections/recommended/#?currentJobId=42",
+            "/jobs/collections/recommended/?currentJobId=abc",
+            "/jobs/collections/recommended/?currentJobId=42&currentJobId=43",
+            "/jobs/collections/recommended/?currentJobId=&currentJobId=42",
+        ],
+    )
+    def test_a_collection_without_one_unambiguous_job_is_refused(self, url):
+        with pytest.raises(InvalidReferenceError):
+            normalize_job_id(url)
+
     def test_a_slug_that_decodes_to_path_syntax_is_refused(self):
         # A browser asks for the literal segment; nothing proves LinkedIn
         # serves a posting there. stickerdaniel/linkedin-mcp-server#1508.

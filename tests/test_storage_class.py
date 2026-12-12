@@ -60,6 +60,12 @@ def _linux(path: str) -> Classification:
 
 
 class TestLinuxMounts:
+    @pytest.mark.parametrize("separator", ["\r", "\v", "\u2028"])
+    def test_line_separators_can_be_part_of_a_mount_point(self, separator):
+        point = PurePosixPath(f"/mnt/cloud{separator}drive")
+        text = f"23 22 0:40 / {point} rw - nfs4 server:/export rw\n"
+        assert parse_mountinfo(text) == [Mount(point, "nfs4")]
+
     def test_escaped_spaces_are_decoded(self):
         points = {str(mount.mount_point) for mount in parse_mountinfo(_MOUNTINFO)}
 

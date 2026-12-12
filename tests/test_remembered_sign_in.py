@@ -2,9 +2,10 @@
 
 import asyncio
 import unittest
+from typing import cast
 from unittest.mock import patch
 
-from patchright.async_api import Error as PlaywrightError
+from patchright.async_api import Error as PlaywrightError, Page
 
 from linkedin_mcp_server.bootstrap import RuntimePolicy
 from linkedin_mcp_server.core.auth import (
@@ -17,6 +18,7 @@ from linkedin_mcp_server.dependencies import _docker_host_login_applies
 def _config(cdp_url: str | None) -> object:
     browser = type("Browser", (), {"cdp_url": cdp_url})()
     return type("Config", (), {"browser": browser})()
+
 
 _LOGIN = "https://www.linkedin.com/login/?session_redirect=https%3A%2F%2Fwww.linkedin.com%2Ffeed%2F"
 _UAS = "https://www.linkedin.com/uas/login?session_redirect=https%3A%2F%2Fwww.linkedin.com%2Ffeed%2F"
@@ -86,18 +88,24 @@ class RememberedSignInTest(unittest.TestCase):
             "linkedin_mcp_server.core.auth.asyncio.sleep",
             side_effect=_no_sleep,
         ):
-            finished = asyncio.run(wait_for_remembered_sign_in(page, timeout=15_000))
+            finished = asyncio.run(
+                wait_for_remembered_sign_in(cast(Page, page), timeout=15_000)
+            )
         self.assertTrue(finished)
 
     def test_wait_does_not_linger_on_a_real_login_form(self) -> None:
         page = _Page([(_LOGIN, "Email Password Sign in")])
-        finished = asyncio.run(wait_for_remembered_sign_in(page, timeout=15_000))
+        finished = asyncio.run(
+            wait_for_remembered_sign_in(cast(Page, page), timeout=15_000)
+        )
         self.assertFalse(finished)
         self.assertEqual(page._index, 1)
 
     def test_unreadable_document_before_a_match_does_not_wait(self) -> None:
         page = _Page([(_LOGIN, PlaywrightError("Execution context was destroyed"))])
-        finished = asyncio.run(wait_for_remembered_sign_in(page, timeout=15_000))
+        finished = asyncio.run(
+            wait_for_remembered_sign_in(cast(Page, page), timeout=15_000)
+        )
         self.assertFalse(finished)
 
     def test_docker_without_cdp_uses_the_host_login_sentence(self) -> None:

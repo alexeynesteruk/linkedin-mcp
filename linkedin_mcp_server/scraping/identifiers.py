@@ -142,11 +142,9 @@ _ORGANIZATION_ROUTES = {"company"}
 # through them, so a reference handed straight back is a caller following the
 # instructions. Refusing it would refuse this server's own output.
 _JOB_ROUTE = ("jobs", "view")
-# A job clicked in a search opens in the search's detail pane, and the address
-# bar keeps the search with the posting in `currentJobId`. link_metadata reads
-# the same parameter on the same two routes as a job reference.
-# stickerdaniel/linkedin-mcp-server#1437, #1508.
-_JOB_SEARCH_ROUTES = (("jobs", "search"), ("jobs", "search-results"))
+# A search or a named job collection keeps the selected posting in currentJobId.
+# The tools and the extracted references must recognize the same routes.
+_JOB_LISTING = re.compile(r"/jobs/(?:search|search-results|collections/[a-z0-9-]+)/?")
 _THREAD_ROUTE = ("messaging", "thread")
 
 # A LinkedIn job id is the number in /jobs/view/<id>. `[0-9]` and not `\d`,
@@ -600,29 +598,36 @@ def job_id_from_search_query(query: str) -> str | None:
     not say which job was meant, and taking the first would answer for one of
     them.
     """
-    ids = parse_qs(query).get("currentJobId", [])
+    ids = parse_qs(query, keep_blank_values=True).get("currentJobId", [])
     return ids[0] if len(ids) == 1 and _NUMERIC_ID.fullmatch(ids[0]) else None
 
 
+def job_id_from_listing(path: str, query: str) -> str | None:
+    """Read a selected job only from a listing on an already verified LinkedIn host."""
+    if not _JOB_LISTING.fullmatch(path):
+        return None
+    return job_id_from_search_query(query)
+
+
 def _job_id_from_address(value: str) -> str | None:
-    """The job id a LinkedIn address names on either job route, or ``None``."""
+    """The job id a LinkedIn address names, or ``None``."""
     segments = _linkedin_segments(value, want="job_id")
     if segments is None:
         return None
     route = tuple(segment.lower() for segment in segments)
     if route[:2] == _JOB_ROUTE and len(segments) > 2:
         return _job_id_from_segment(segments[2])
-    if route in _JOB_SEARCH_ROUTES:
-        return job_id_from_search_query(value.split("#", 1)[0].partition("?")[2])
-    return None
+    return job_id_from_listing(
+        "/" + "/".join(route), value.split("#", 1)[0].partition("?")[2]
+    )
 
 
 def normalize_job_id(value: str) -> str:
     """The numeric id for a job posting, from the id or from a reference to it.
 
     A bare argument stays strictly numeric. Outside a URL the words in front of
-    an id are not a slug LinkedIn wrote, they are a wrong value. A search link
-    is accepted when it names exactly one ``currentJobId``.
+    an id are not a slug LinkedIn wrote, they are a wrong value. A search or
+    collection link is accepted when it names exactly one ``currentJobId``.
     """
     value = value.strip()
     job_id = _job_id_from_address(value)

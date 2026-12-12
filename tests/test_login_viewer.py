@@ -62,6 +62,19 @@ def test_mountinfo_decodes_escaped_mount_paths() -> None:
     )
 
 
+@pytest.mark.parametrize("separator", ["\r", "\u00a0"])
+def test_mount_preflight_preserves_whitespace_in_paths(
+    tmp_path: Path, separator: str
+) -> None:
+    profile = tmp_path / f"persistent{separator}mount" / "profile"
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_bytes(
+        f"36 25 0:31 / / rw - overlay overlay rw\n"
+        f"51 36 8:1 / {profile.parent} rw - ext4 /dev/sda rw\n".encode()
+    )
+    require_persistent_profile_mount(profile, mountinfo_path=mountinfo)
+
+
 def test_mount_preflight_accepts_a_distinct_ancestor_mount(tmp_path: Path) -> None:
     profile = tmp_path / "mounted root" / "nested" / "profile"
     mountinfo = tmp_path / "mountinfo"
