@@ -1,6 +1,7 @@
 name: Router CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -40,7 +41,9 @@ jobs:
 
   router-ci:
     needs: test
-    if: github.event_name == 'push' && github.repository == 'alexeynesteruk/linkedin-mcp' && github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.repository == 'alexeynesteruk/linkedin-mcp' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
