@@ -1,0 +1,56 @@
+name: Router CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    env:
+      FASTMCP_MCP_CAMELCASE_COMPAT: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check the locked project
+        run: |
+          uv sync --locked --group dev
+          uv run --locked ruff check .
+          uv run --locked ruff format --check .
+          uv run --locked ty check
+          uv run --locked python scripts/check_scraping_policy_traces.py --check
+          uv run --locked python scripts/generate_scraping_architecture.py --check
+      - name: Test server, HTTP authentication and CDP attachment without a live browser
+        run: >-
+          uv run --locked pytest -q -n 2
+          -m 'not browser_dom and not browser_contract and not browser_identity
+          and not image_build and not differential_browser and not slow'
+      - name: Build and check the ARM64 CDP image
+        run: |
+          sh -n docker-entrypoint-cdp.sh
+          docker build -f Dockerfile.cdp -t router-check .
+          docker run --rm --network none --entrypoint python router-check -c 'import linkedin_mcp_server.server'
+
+  router-ci:
+    needs: test
+    if: github.event_name == 'push' && github.repository == 'alexeynesteruk/linkedin-mcp' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Mark the tested revision for the deployment repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref="tags/router-ci/$GITHUB_SHA"
+          if ! gh api --silent --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/$ref" -f sha="$GITHUB_SHA"; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/$ref" --jq .object.sha)" = "$GITHUB_SHA"
+          fi

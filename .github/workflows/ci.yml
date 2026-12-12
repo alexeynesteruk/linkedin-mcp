@@ -2,8 +2,17 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
+    # The router attaches to an existing browser. Run the desktop matrix
+    # for every PR, on demand and for pushes changing desktop integration.
+    paths:
+      - 'linkedin_mcp_server/daemon*'
+      - 'linkedin_mcp_server/drivers/**'
+      - 'tests/differential/**'
+      - 'manifest.json'
+      - 'Dockerfile'
   # Every pull request, not only those targeting main. A stacked pull request
   # is based on the branch below it, so filtering by base branch skipped CI
   # entirely for the stacks this repository's workflow produces.

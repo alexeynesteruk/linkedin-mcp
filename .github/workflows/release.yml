@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   check-version-bump:
+    if: github.repository == 'stickerdaniel/linkedin-mcp-server'
     runs-on: ubuntu-latest
     permissions:
       contents: read
