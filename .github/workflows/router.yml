@@ -29,8 +29,10 @@ jobs:
           uv run --locked python scripts/check_scraping_policy_traces.py --check
           uv run --locked python scripts/generate_scraping_architecture.py --check
       - name: Test server, HTTP authentication and CDP attachment without a live browser
+        # The desktop-only containment test launches real Chromium but has no browser marker.
         run: >-
           uv run --locked pytest -q -n 2
+          --ignore=tests/test_browser_containment.py
           -m 'not browser_dom and not browser_contract and not browser_identity
           and not image_build and not differential_browser and not slow'
       - name: Build and check the ARM64 CDP image
