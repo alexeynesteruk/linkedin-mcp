@@ -95,6 +95,133 @@ _JOB_POSTING_TEXT: dict[str, JobPostingTextTable] = {
 # and is reported as missing its description.
 JOB_POSTING_EN_US = _JOB_POSTING_TEXT["en-US"]
 
+
+@dataclass(frozen=True)
+class JobTrackerTextTable:
+    """Visible-text policy for the job tracker's per-job actions.
+
+    The overflow-menu items and tab labels are identified by visible text.
+    That is locale-dependent; a page whose language is outside
+    ``page_languages`` is refused before a card is marked.
+    """
+
+    # Whole visible text of the items in a tracker card's overflow menu. Each
+    # item is a `[role="button"]` with no aria-label, no href and no attribute
+    # telling it from its neighbours, and the set changes with the tab: a saved
+    # card offers Change stage, Archive, Unsave and Delete, an applied card the
+    # same without Unsave. Measured on 2026-09-21.
+    unsave_item: str
+    archive_item: str
+    # The tab strip's label for each stage, which LinkedIn follows with the
+    # tab's job count ("Applied · 10"). The archived tab shows no count.
+    # Measured on 2026-10-06. The count is the only evidence that a tab which
+    # rendered no card is empty rather than still loading.
+    tab_labels: dict[str, str]
+    # The values of `document.documentElement.lang` the labels hold for. A
+    # tracker in any other language is refused before a card is marked, since
+    # the menu items are told apart by their text alone.
+    page_languages: tuple[str, ...]
+
+
+_JOB_TRACKER_TEXT: dict[str, JobTrackerTextTable] = {
+    "en-US": JobTrackerTextTable(
+        unsave_item="Unsave",
+        archive_item="Archive",
+        tab_labels={
+            "saved": "Saved",
+            "in_progress": "In Progress",
+            "applied": "Applied",
+            "archived": "Archived",
+        },
+        page_languages=("en", "en-US"),
+    ),
+}
+
+# Same locale contract as `DETAIL_CAPTURE_EN_US`.
+JOB_TRACKER_EN_US = _JOB_TRACKER_TEXT["en-US"]
+
+
+@dataclass(frozen=True)
+class JobApplyTextTable:
+    """Visible-text policy for reading how a job posting takes applications.
+
+    Easy Apply and the employer Apply link are identified by visible text.
+    That is locale-dependent and limited to the table entries below.
+    """
+
+    # The whole visible text of the button that opens Easy Apply, for the
+    # posting whose Easy Apply is a button rather than an anchor into its own
+    # `/apply/` route. The anchor needs no entry here: its URL names it.
+    easy_apply_label: str
+    # The whole visible text of the link that sends the applicant to the
+    # employer's site. Its href is LinkedIn's interstitial, which the
+    # description's own outbound links share, so the text is what tells it
+    # apart. Easy Apply, an anchor into the posting's own `/apply/` route,
+    # needs no entry here.
+    external_apply_label: str
+    # The headings that open the description. Posting-state lines are read
+    # above the earliest of them only, so the same words in the description or
+    # on the "More jobs" cards below it cannot pass for this posting's state.
+    description_headings: tuple[str, ...]
+    # Whole lines a posting shows once it stops taking applications.
+    closed_lines: tuple[str, ...]
+    # A line a posting shows once this account has applied. Anchored at both
+    # ends, because titles such as "Applied AI Engineer" open with the word.
+    applied_pattern: re.Pattern[str]
+
+
+_JOB_APPLY_TEXT: dict[str, JobApplyTextTable] = {
+    "en-US": JobApplyTextTable(
+        easy_apply_label="Easy Apply",
+        external_apply_label="Apply",
+        description_headings=JOB_POSTING_EN_US.description_headings,
+        closed_lines=(
+            "No longer accepting applications",
+            "Not currently accepting applications",
+        ),
+        applied_pattern=re.compile(
+            r"^(?:Application submitted|Applied \d+ ?[a-z]+ ago)$"
+        ),
+    ),
+}
+
+# Same locale contract as `DETAIL_CAPTURE_EN_US`. The external label and the
+# heading were measured on 2026-09-14 against an external and an Easy Apply
+# posting, the Easy Apply label on 2026-09-25 against a button-shaped one.
+JOB_APPLY_EN_US = _JOB_APPLY_TEXT["en-US"]
+
+
+@dataclass(frozen=True)
+class JobSaveTextTable:
+    """Visible-text policy for reading and using a job posting's Save control.
+
+    Save and Saved are identified by visible text. That is locale-dependent;
+    a page whose language is outside ``page_languages`` is refused.
+    """
+
+    save_label: str
+    saved_label: str
+    page_languages: tuple[str, ...]
+    description_headings: tuple[str, ...]
+    closed_lines: tuple[str, ...]
+    applied_pattern: re.Pattern[str]
+
+
+_JOB_SAVE_TEXT: dict[str, JobSaveTextTable] = {
+    "en-US": JobSaveTextTable(
+        save_label="Save",
+        saved_label="Saved",
+        page_languages=("en", "en-US"),
+        description_headings=JOB_APPLY_EN_US.description_headings,
+        closed_lines=JOB_APPLY_EN_US.closed_lines,
+        applied_pattern=JOB_APPLY_EN_US.applied_pattern,
+    ),
+}
+
+# Same locale contract as `DETAIL_CAPTURE_EN_US`. The Save label was measured on
+# 2026-12-01 on a redesigned posting.
+JOB_SAVE_EN_US = _JOB_SAVE_TEXT["en-US"]
+
 # Patterns that mark the start of LinkedIn page chrome (sidebar/footer).
 # Everything from the earliest match onwards is stripped.
 _NOISE_MARKERS: list[re.Pattern[str]] = [
@@ -205,6 +332,36 @@ _MESSAGING_CHROME_STRINGS: dict[str, _MessagingChromeTable] = {
         ),
     ),
 }
+
+
+@dataclass(frozen=True)
+class ConversationActionTextTable:
+    """Visible-text policy for acting on an opened conversation thread.
+
+    The options button and the Archive item are identified by visible text.
+    That is locale-dependent and limited to the table entries below.
+    """
+
+    # Start of the accessible name of a thread's options button, followed by
+    # the participants. The line the chrome table pins the thread header on;
+    # each sidebar row carries one too.
+    options_prefix: str
+    # Whole visible text of the options menu item that archives the thread.
+    # The menu does not say whether the thread is archived: an archived thread
+    # opened by its URL offers Archive too, so the folder is read from the
+    # conversation payload the page already loaded.
+    archive_item: str
+
+
+_CONVERSATION_ACTION_TEXT: dict[str, ConversationActionTextTable] = {
+    "en-US": ConversationActionTextTable(
+        options_prefix=_MESSAGING_CHROME_STRINGS["en"].thread_header_prefix,
+        archive_item="Archive",
+    ),
+}
+
+# Same locale contract as `DETAIL_CAPTURE_EN_US`.
+CONVERSATION_ACTIONS_EN_US = _CONVERSATION_ACTION_TEXT["en-US"]
 
 
 def strip_conversation_chrome(text: str, locale: str = "en") -> str:
@@ -324,6 +481,11 @@ class JobSearchTextTable:
     # A sponsored card's own line. The detail pane says "Promoted by hirer",
     # which a whole-line match leaves alone.
     promoted_label: str
+    # The line the redesigned search puts between its matches and the
+    # related postings it pads the list with. It has no no-match page: a
+    # search matching nothing opens with this line under the promoted cards,
+    # and the cards after it are then all the page holds.
+    inexact_notices: tuple[str, ...]
 
     def shows_no_match(self, text: str) -> bool:
         """Whether a search page's text opens with a no-match heading.
@@ -333,6 +495,16 @@ class JobSearchTextTable:
         """
         first = next((line.strip() for line in text.splitlines() if line.strip()), "")
         return first in self.no_match_headings
+
+    def inexact_notice(self, text: str) -> str | None:
+        """The notice line ending a page's matches, if the text holds one.
+
+        A whole line, since a posting's own text could quote it in part.
+        """
+        for line in text.splitlines():
+            if line.strip() in self.inexact_notices:
+                return line.strip()
+        return None
 
     def result_count(self, text: str) -> tuple[int, bool] | None:
         """The advertised number of results, and whether it is exact.
@@ -359,6 +531,10 @@ _JOB_SEARCH_TEXT: dict[str, JobSearchTextTable] = {
             r"(?P<count>[0-9]{1,3}(?:,[0-9]{3})*)(?P<plus>\+)? results?"
         ),
         promoted_label="Promoted",
+        inexact_notices=(
+            "We found more results related to your search that may not be "
+            "exact matches, but could still be a great fit.",
+        ),
     ),
 }
 

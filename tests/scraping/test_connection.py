@@ -3,7 +3,6 @@
 from linkedin_mcp_server.scraping.connection import (
     ActionSignals,
     detect_connection_state,
-    invite_anchor_label,
 )
 
 
@@ -16,6 +15,7 @@ class TestDetectConnectionState:
         labeled_action: bool = False,
         labeled_anchor: bool = False,
         incoming_row: bool = False,
+        connect_control: bool = False,
     ) -> ActionSignals:
         return ActionSignals(
             has_invite_anchor=invite,
@@ -24,6 +24,7 @@ class TestDetectConnectionState:
             has_labeled_action_button=labeled_action,
             has_labeled_action_anchor=labeled_anchor,
             has_incoming_action_row=incoming_row,
+            has_connect_control=connect_control,
         )
 
     def test_self_profile(self):
@@ -31,6 +32,20 @@ class TestDetectConnectionState:
 
     def test_connectable(self):
         assert detect_connection_state(self._signals(invite=True)) == "connectable"
+
+    def test_connectable_via_connect_control(self):
+        assert (
+            detect_connection_state(self._signals(connect_control=True))
+            == "connectable"
+        )
+
+    def test_connect_control_takes_priority_over_pending_anchor(self):
+        assert (
+            detect_connection_state(
+                self._signals(connect_control=True, labeled_anchor=True)
+            )
+            == "connectable"
+        )
 
     def test_already_connected(self):
         assert (
@@ -102,19 +117,3 @@ class TestDetectConnectionState:
         assert (
             detect_connection_state(self._signals(labeled_action=True)) == "unavailable"
         )
-
-
-class TestInviteAnchorLabel:
-    def test_matches_english_invite_anchor_only(self):
-        assert (
-            invite_anchor_label(["Invite Jane Doe to connect"])
-            == "Invite Jane Doe to connect"
-        )
-        assert (
-            invite_anchor_label(
-                ["Pending, click to withdraw invitation sent to Jane Doe"]
-            )
-            is None
-        )
-        assert invite_anchor_label(["Rahul als Kontakt einladen"]) is None
-        assert invite_anchor_label([]) is None

@@ -60,9 +60,18 @@ TOOL_DELEGATES = {
     "get_person_profile": "scrape_person",
     "get_post_comments": "get_post_comments",
     "get_saved_jobs": "get_saved_jobs",
+    "get_job_apply_url": "get_job_apply_url",
+    "get_easy_apply_form": "get_easy_apply_form",
+    "submit_easy_apply": "submit_easy_apply",
+    "save_job": "save_job",
+    "unsave_job": "unsave_job",
+    "archive_job": "archive_job",
+    "dismiss_job": "dismiss_job",
     "get_sidebar_profiles": "get_sidebar_profiles",
     "search_companies": "search_companies",
     "search_conversations": "search_conversations",
+    "archive_conversation": "archive_conversation",
+    "reply_to_conversation": "reply_to_conversation",
     "search_jobs": "search_jobs",
     "search_people": "search_people",
     "search_posts": "search_posts",
@@ -132,7 +141,12 @@ async def test_registered_tools_match_extractor_delegates():
     tool_names = {tool.name for tool in tools}
 
     # close_session and the meta tools never reach the extractor.
-    assert tool_names == {*TOOL_DELEGATES, "close_session", *META_TOOL_NAMES}
+    assert tool_names == {
+        *TOOL_DELEGATES,
+        "close_session",
+        "get_session_status",
+        *META_TOOL_NAMES,
+    }
     assert set(TOOL_DELEGATES.values()) == TOOL_FACADE_METHODS
     assert "close_session" not in TOOL_DELEGATES
     assert META_TOOL_NAMES.isdisjoint(TOOL_DELEGATES)
@@ -332,6 +346,8 @@ async def test_facade_search_jobs_forwards_every_filter_in_order(mock_page):
             True,
             "recent",
             17.5,
+            25,
+            ["111"],
         )
 
     assert result is expected
@@ -346,6 +362,8 @@ async def test_facade_search_jobs_forwards_every_filter_in_order(mock_page):
         True,
         "recent",
         17.5,
+        25,
+        ["111"],
     )
 
 

@@ -43,6 +43,7 @@ from linkedin_mcp_server.process_tree import (
 )
 
 from .exceptions import NetworkError, ProxyConnectionError
+from .throttle import watch_responses
 
 logger = logging.getLogger(__name__)
 
@@ -608,6 +609,7 @@ class BrowserManager:
             else:
                 self._page = startup
             self._watch_for_loss(self._context, self._page)
+            watch_responses(self._page)
 
             logger.info("Browser context and page ready")
 
@@ -715,6 +717,7 @@ class BrowserManager:
         self._context = contexts[0]
         self._page = await self._context.new_page()
         self._watch_for_loss(self._context, self._page)
+        watch_responses(self._page)
         logger.info("Attached to existing Chrome over CDP at %s (new tab)", url)
 
     async def _close_attached(self) -> bool:

@@ -18,6 +18,17 @@ class InvalidReferenceError(LinkedInScraperException):
     pass
 
 
+class InvalidAnswerError(LinkedInScraperException):
+    """An answer the caller supplied does not fit the form field it names.
+
+    Separate from the other scraper errors for the same reason as
+    `InvalidReferenceError`: nothing is broken, the answer is wrong and the
+    message says which field refused it and what it takes.
+    """
+
+    pass
+
+
 class AuthenticationError(LinkedInScraperException):
     """Raised when authentication fails."""
 

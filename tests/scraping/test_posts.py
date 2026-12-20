@@ -29,7 +29,9 @@ def _search(page) -> PostSearch:
     """Wire the post-search owner the way the facade does."""
     session = ScrapingSession(page)
     navigator = PageNavigator(session)
-    return PostSearch(SectionCapture(session, navigator, PageContentReader(session)))
+    return PostSearch(
+        session, SectionCapture(session, navigator, PageContentReader(session))
+    )
 
 
 def extracted(

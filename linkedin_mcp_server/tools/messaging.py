@@ -64,6 +64,8 @@ def register_messaging_tools(
         reports that stop or unavailable scan rows; captured inbox text and
         independently extracted anchors retain their normal handling. A known
         thread_id can bypass row attribution when calling get_conversation.
+        Load more is clicked until `limit` rows or the list ends; when the
+        pager remains, section_errors.inbox says the list is incomplete.
 
         Args:
             ctx: FastMCP context for progress reporting
@@ -78,7 +80,9 @@ def register_messaging_tools(
         Returns:
             Dict with url, sections (inbox -> raw text), optional references, and
             optional section_errors (inbox -> why click-derived references are
-            incomplete).
+            incomplete). Times in the text are LinkedIn's clock and day
+            strings without a zone; time_zone ({id?, utc_offset}) names the
+            zone they are in, with utc_offset taken at the time of the read.
         """
         try:
             extractor = await get_ready_extractor(ctx, tool_name="get_inbox")
@@ -157,6 +161,9 @@ def register_messaging_tools(
 
         Returns:
             Dict with url, sections (conversation -> raw text), and optional references.
+            Times in the text are LinkedIn's clock and day strings without a
+            zone; time_zone ({id?, utc_offset}) names the zone they are in,
+            with utc_offset taken at the time of the read.
         """
         if not linkedin_username and not thread_id:
             raise_tool_error(
@@ -241,7 +248,10 @@ def register_messaging_tools(
             Dict with url, sections (search_results -> raw text), optional
             references, and optional section_errors (search_results -> where
             click-derived references stopped, or search_opened_thread when
-            the search opened a conversation and returned no text).
+            the search opened a conversation and returned no text). Times in
+            the text are LinkedIn's clock and day strings without a zone;
+            time_zone ({id?, utc_offset}) names the zone they are in, with
+            utc_offset taken at the time of the read.
         """
         try:
             if not keywords.strip():
@@ -268,6 +278,59 @@ def register_messaging_tools(
                 raise_tool_error(relogin_exc, "search_conversations")
         except Exception as e:
             raise_tool_error(e, "search_conversations")  # NoReturn
+
+    @mcp.tool(
+        timeout=tool_timeout,
+        title="Archive Conversation",
+        annotations={
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
+        tags={"messaging", "actions"},
+    )
+    async def archive_conversation(
+        thread_id: str,
+        ctx: Context,
+    ) -> dict[str, Any]:
+        """
+        Archive one LinkedIn messaging thread, InMail included, by thread ID.
+
+        Opens the thread, which marks it read, and chooses Archive from its
+        options menu. A thread LinkedIn already files as archived is left
+        alone and reported already_archived, so a repeated call clicks
+        nothing. The change is confirmed by loading the thread again.
+        Reversible on LinkedIn; a new message moves the thread back to the
+        inbox. The folder is read from the conversation payload the page
+        already loaded, not by calling a private API.
+
+        Args:
+            thread_id: LinkedIn messaging thread ID, as get_inbox,
+                search_conversations or get_conversation return it
+            ctx: FastMCP context for progress reporting
+
+        Returns:
+            Dict with url, thread_id, participant (the thread's names, or null)
+            and status: "archived" or "already_archived".
+        """
+        try:
+            thread_id = normalize_thread_id(thread_id)
+            extractor = await get_ready_extractor(ctx, tool_name="archive_conversation")
+            logger.info("Archiving conversation: %s", thread_id)
+            await ctx.report_progress(
+                progress=0, total=100, message="Opening conversation"
+            )
+            result = await extractor.archive_conversation(thread_id)
+            await ctx.report_progress(progress=100, total=100, message="Complete")
+            return result
+        except AuthenticationError as e:
+            try:
+                await handle_auth_error(e, ctx)
+            except Exception as relogin_exc:
+                raise_tool_error(relogin_exc, "archive_conversation")
+        except Exception as e:
+            raise_tool_error(e, "archive_conversation")  # NoReturn
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -441,3 +504,71 @@ def register_messaging_tools(
                 raise_tool_error(relogin_exc, "send_message")
         except Exception as e:
             raise_tool_error(e, "send_message")  # NoReturn
+
+    @mcp.tool(
+        timeout=tool_timeout,
+        title="Reply to Conversation",
+        annotations={"destructiveHint": True, "openWorldHint": True},
+        tags={"messaging", "actions"},
+    )
+    async def reply_to_conversation(
+        thread_id: str,
+        message: str,
+        confirm_send: bool,
+        ctx: Context,
+    ) -> dict[str, Any]:
+        """
+        Reply inside an existing LinkedIn messaging thread, InMail included.
+
+        Same path as send_message with thread_id: the reply opens
+        /messaging/thread/<thread_id>/ and types only into that thread.
+        send_message still accepts thread_id; this tool is the named form of
+        that reply.
+
+        Args:
+            thread_id: LinkedIn messaging thread ID, or a /messaging/thread/<id>/
+                reference as another tool returned it
+            message: Message text, read as send_message reads it
+            confirm_send: Must be True to send. False is a dry run
+            ctx: FastMCP context for progress reporting
+
+        Returns:
+            Dict with url, status, message, recipient_selected, sent, and
+            retry_safe, matching send_message with thread_id.
+        """
+        try:
+            thread_id = normalize_reply_thread_id(thread_id)
+            refusal = refuse_an_invalid_thread_message(thread_id, message)
+            if refusal is not None:
+                return refusal
+            extractor = await get_ready_extractor(
+                ctx, tool_name="reply_to_conversation"
+            )
+            logger.info(
+                "Replying in thread %s (confirm_send=%s)", thread_id, confirm_send
+            )
+            await ctx.report_progress(
+                progress=0, total=100, message="Replying in thread"
+            )
+            result = await extractor.reply_to_conversation(
+                thread_id,
+                message,
+                confirm_send=confirm_send,
+            )
+            try:
+                with before_the_reply_deadline():
+                    await ctx.report_progress(
+                        progress=100, total=100, message="Complete"
+                    )
+            except BaseException:
+                if result.get("retry_safe") is False:
+                    logger.warning(SEND_INTERRUPTED_WARNING)
+                raise
+            return result
+        except AuthenticationError as e:
+            try:
+                await handle_auth_error(e, ctx)
+            except Exception as relogin_exc:
+                raise_tool_error(relogin_exc, "reply_to_conversation")
+        except Exception as e:
+            raise_tool_error(e, "reply_to_conversation")  # NoReturn

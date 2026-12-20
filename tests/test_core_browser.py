@@ -253,6 +253,10 @@ class TestTheWindowlessLaunchEndToEnd:
             def __init__(self, url: str):
                 self.url = url
                 self.closed = False
+                self.listeners: list[tuple[str, object]] = []
+
+            def on(self, event, handler):
+                self.listeners.append((event, handler))
 
             async def close(self):
                 self.closed = True

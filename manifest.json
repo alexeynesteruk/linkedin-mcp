@@ -93,7 +93,35 @@
     },
     {
       "name": "get_saved_jobs",
-      "description": "List job postings saved by the authenticated LinkedIn user"
+      "description": "List jobs on one tab of LinkedIn's job tracker"
+    },
+    {
+      "name": "get_job_apply_url",
+      "description": "Read how a job posting takes applications and its employer application link"
+    },
+    {
+      "name": "get_easy_apply_form",
+      "description": "Read the questions of a job posting's Easy Apply form without typing, submitting or keeping a draft"
+    },
+    {
+      "name": "submit_easy_apply",
+      "description": "Answer a job posting's Easy Apply form from caller-supplied answers, and send it when asked to"
+    },
+    {
+      "name": "save_job",
+      "description": "Save a job posting to the authenticated LinkedIn user's saved jobs"
+    },
+    {
+      "name": "unsave_job",
+      "description": "Remove a job from the saved jobs through the job tracker"
+    },
+    {
+      "name": "archive_job",
+      "description": "Move a job to the job tracker's archived tab"
+    },
+    {
+      "name": "dismiss_job",
+      "description": "Dismiss a job from job search so later searches no longer show it"
     },
     {
       "name": "search_people",
@@ -112,8 +140,16 @@
       "description": "Search LinkedIn messages by keyword"
     },
     {
+      "name": "archive_conversation",
+      "description": "Archive a LinkedIn messaging thread by thread ID, confirmed on a reload and never unarchived by a repeat call"
+    },
+    {
       "name": "send_message",
       "description": "Compose and send a new message, which may span several lines and paragraphs (LF or CRLF line breaks, sent whole as one message) but carries no other C0 or DEL control characters (tab and a lone CR are refused), to a LinkedIn user with explicit confirmation and optional profile URN support, or reply inside an existing thread by thread_id; profile-based targeting may create a separate DM instead of replying in an existing thread, and when no normal Message action is exposed, use connect_with_person and retry after acceptance"
+    },
+    {
+      "name": "reply_to_conversation",
+      "description": "Reply inside an existing messaging thread by thread ID, InMail included, with explicit confirmation; send_message still accepts thread_id for the same reply"
     },
     {
       "name": "get_feed",
@@ -134,6 +170,10 @@
     {
       "name": "close_session",
       "description": "Properly close browser session and clean up resources"
+    },
+    {
+      "name": "get_session_status",
+      "description": "Report saved-session files and this process's browser state without opening a browser or naming paths"
     },
     {
       "name": "linkedin_health",

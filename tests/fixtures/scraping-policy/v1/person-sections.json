@@ -7,6 +7,7 @@
         "education",
         "interests",
         "honors",
+        "volunteering",
         "languages",
         "certifications",
         "skills",
@@ -29,6 +30,24 @@
     {
       "call": "scrape_person",
       "callback_id": "callback-1",
+      "event": "request",
+      "kind": "listener.add"
+    },
+    {
+      "call": "scrape_person",
+      "callback_id": "callback-2",
+      "event": "requestfinished",
+      "kind": "listener.add"
+    },
+    {
+      "call": "scrape_person",
+      "callback_id": "callback-3",
+      "event": "requestfailed",
+      "kind": "listener.add"
+    },
+    {
+      "call": "scrape_person",
+      "callback_id": "callback-4",
       "event": "framenavigated",
       "kind": "listener.add"
     },
@@ -71,7 +90,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-1",
+      "callback_id": "callback-4",
       "event": "framenavigated",
       "kind": "listener.remove"
     },
@@ -93,6 +112,120 @@
       "kind": "boundary.modal"
     },
     {
+      "call": "scrape_person",
+      "kind": "evaluate",
+      "operation": "settle_text_length",
+      "program_digest": "f8056b64f916"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "sleep",
+      "reason": "sleep",
+      "seconds": 0.5
+    },
+    {
+      "call": "scrape_person",
+      "kind": "evaluate",
+      "operation": "settle_text_length",
+      "program_digest": "f8056b64f916"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "sleep",
+      "reason": "sleep",
+      "seconds": 0.5
+    },
+    {
+      "call": "scrape_person",
+      "kind": "evaluate",
+      "operation": "settle_text_length",
+      "program_digest": "f8056b64f916"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "sleep",
+      "reason": "sleep",
+      "seconds": 0.5
+    },
+    {
+      "call": "scrape_person",
+      "kind": "evaluate",
+      "operation": "settle_text_length",
+      "program_digest": "f8056b64f916"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "sleep",
+      "reason": "sleep",
+      "seconds": 0.5
+    },
+    {
+      "call": "scrape_person",
+      "kind": "evaluate",
+      "operation": "settle_text_length",
+      "program_digest": "f8056b64f916"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "sleep",
+      "reason": "sleep",
+      "seconds": 0.5
+    },
+    {
+      "call": "scrape_person",
+      "kind": "evaluate",
+      "operation": "settle_text_length",
+      "program_digest": "f8056b64f916"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "sleep",
+      "reason": "sleep",
+      "seconds": 0.5
+    },
+    {
+      "call": "scrape_person",
+      "kind": "evaluate",
+      "operation": "settle_text_length",
+      "program_digest": "f8056b64f916"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "sleep",
+      "reason": "sleep",
+      "seconds": 0.5
+    },
+    {
+      "call": "scrape_person",
+      "kind": "evaluate",
+      "operation": "settle_text_length",
+      "program_digest": "f8056b64f916"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "sleep",
+      "reason": "sleep",
+      "seconds": 0.5
+    },
+    {
+      "call": "scrape_person",
+      "kind": "evaluate",
+      "operation": "settle_text_length",
+      "program_digest": "f8056b64f916"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "sleep",
+      "reason": "sleep",
+      "seconds": 0.5
+    },
+    {
+      "call": "scrape_person",
+      "kind": "evaluate",
+      "operation": "settle_text_length",
+      "program_digest": "f8056b64f916"
+    },
+    {
       "actual_scrolls": 2,
       "call": "scrape_person",
       "kind": "boundary.scroll_body",
@@ -111,6 +244,24 @@
       "program_digest": "e8a0e21ac6f5"
     },
     {
+      "call": "scrape_person",
+      "callback_id": "callback-5",
+      "event": "request",
+      "kind": "listener.remove"
+    },
+    {
+      "call": "scrape_person",
+      "callback_id": "callback-6",
+      "event": "requestfinished",
+      "kind": "listener.remove"
+    },
+    {
+      "call": "scrape_person",
+      "callback_id": "callback-7",
+      "event": "requestfailed",
+      "kind": "listener.remove"
+    },
+    {
       "arg": null,
       "call": "scrape_person",
       "kind": "wait_for_function",
@@ -127,8 +278,8 @@
     {
       "call": "scrape_person",
       "kind": "callback.progress",
-      "message": "Scraped main_profile (1/12)",
-      "percent": 8
+      "message": "Scraped main_profile (1/13)",
+      "percent": 7
     },
     {
       "call": "scrape_person",
@@ -138,7 +289,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-2",
+      "callback_id": "callback-8",
       "event": "framenavigated",
       "kind": "listener.add"
     },
@@ -181,7 +332,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-2",
+      "callback_id": "callback-8",
       "event": "framenavigated",
       "kind": "listener.remove"
     },
@@ -250,8 +401,8 @@
     {
       "call": "scrape_person",
       "kind": "callback.progress",
-      "message": "Scraped experience (2/12)",
-      "percent": 16
+      "message": "Scraped experience (2/13)",
+      "percent": 15
     },
     {
       "call": "scrape_person",
@@ -261,7 +412,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-3",
+      "callback_id": "callback-9",
       "event": "framenavigated",
       "kind": "listener.add"
     },
@@ -304,7 +455,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-3",
+      "callback_id": "callback-9",
       "event": "framenavigated",
       "kind": "listener.remove"
     },
@@ -373,8 +524,8 @@
     {
       "call": "scrape_person",
       "kind": "callback.progress",
-      "message": "Scraped education (3/12)",
-      "percent": 24
+      "message": "Scraped education (3/13)",
+      "percent": 22
     },
     {
       "call": "scrape_person",
@@ -384,7 +535,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-4",
+      "callback_id": "callback-10",
       "event": "framenavigated",
       "kind": "listener.add"
     },
@@ -427,7 +578,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-4",
+      "callback_id": "callback-10",
       "event": "framenavigated",
       "kind": "listener.remove"
     },
@@ -496,8 +647,8 @@
     {
       "call": "scrape_person",
       "kind": "callback.progress",
-      "message": "Scraped interests (4/12)",
-      "percent": 32
+      "message": "Scraped interests (4/13)",
+      "percent": 29
     },
     {
       "call": "scrape_person",
@@ -507,7 +658,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-5",
+      "callback_id": "callback-11",
       "event": "framenavigated",
       "kind": "listener.add"
     },
@@ -550,7 +701,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-5",
+      "callback_id": "callback-11",
       "event": "framenavigated",
       "kind": "listener.remove"
     },
@@ -619,8 +770,8 @@
     {
       "call": "scrape_person",
       "kind": "callback.progress",
-      "message": "Scraped honors (5/12)",
-      "percent": 40
+      "message": "Scraped honors (5/13)",
+      "percent": 37
     },
     {
       "call": "scrape_person",
@@ -630,7 +781,130 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-6",
+      "callback_id": "callback-12",
+      "event": "framenavigated",
+      "kind": "listener.add"
+    },
+    {
+      "call": "scrape_person",
+      "extra": {
+        "target_url": "https://www.linkedin.com/in/ada-lovelace/details/volunteering-experiences/",
+        "wait_until": "domcontentloaded"
+      },
+      "kind": "boundary.trace",
+      "label": "extractor-before-goto"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "navigate",
+      "landed_url": "https://www.linkedin.com/in/ada-lovelace/details/volunteering-experiences/",
+      "requested_url": "https://www.linkedin.com/in/ada-lovelace/details/volunteering-experiences/",
+      "timeout_ms": 30000,
+      "wait_until": "domcontentloaded"
+    },
+    {
+      "call": "scrape_person",
+      "description": "goto https://www.linkedin.com/in/ada-lovelace/details/volunteering-experiences/",
+      "kind": "boundary.stabilize",
+      "result": null
+    },
+    {
+      "call": "scrape_person",
+      "extra": {
+        "target_url": "https://www.linkedin.com/in/ada-lovelace/details/volunteering-experiences/",
+        "wait_until": "domcontentloaded"
+      },
+      "kind": "boundary.trace",
+      "label": "extractor-after-goto"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "boundary.auth_quick",
+      "result": null
+    },
+    {
+      "call": "scrape_person",
+      "callback_id": "callback-12",
+      "event": "framenavigated",
+      "kind": "listener.remove"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "boundary.rate_limit"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "wait_for_selector",
+      "operation": "main",
+      "selector": "main",
+      "state": "visible",
+      "timeout_ms": null
+    },
+    {
+      "call": "scrape_person",
+      "dismissed": false,
+      "kind": "boundary.modal"
+    },
+    {
+      "arg": null,
+      "call": "scrape_person",
+      "kind": "wait_for_function",
+      "operation": "profile_details_ready",
+      "program_digest": "652e003606ba",
+      "timeout_ms": 10000
+    },
+    {
+      "call": "scrape_person",
+      "kind": "locator.create",
+      "locator": "show_more",
+      "parent": null,
+      "selector": "main button"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "locator.derive",
+      "locator": "show_more.filtered",
+      "operation": "filter:^Show (more|all)\\b/re.IGNORECASE|re.UNICODE",
+      "parent": "show_more"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "locator.count",
+      "locator": "show_more.filtered"
+    },
+    {
+      "actual_scrolls": 2,
+      "call": "scrape_person",
+      "kind": "boundary.scroll_body",
+      "max_scrolls": 5,
+      "pause_time": 0.5
+    },
+    {
+      "arg": {
+        "selectors": [
+          "main"
+        ]
+      },
+      "call": "scrape_person",
+      "kind": "evaluate",
+      "operation": "root_content",
+      "program_digest": "e8a0e21ac6f5"
+    },
+    {
+      "call": "scrape_person",
+      "kind": "callback.progress",
+      "message": "Scraped volunteering (6/13)",
+      "percent": 44
+    },
+    {
+      "call": "scrape_person",
+      "kind": "sleep",
+      "reason": "sleep",
+      "seconds": 2.0
+    },
+    {
+      "call": "scrape_person",
+      "callback_id": "callback-13",
       "event": "framenavigated",
       "kind": "listener.add"
     },
@@ -673,7 +947,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-6",
+      "callback_id": "callback-13",
       "event": "framenavigated",
       "kind": "listener.remove"
     },
@@ -742,8 +1016,8 @@
     {
       "call": "scrape_person",
       "kind": "callback.progress",
-      "message": "Scraped languages (6/12)",
-      "percent": 48
+      "message": "Scraped languages (7/13)",
+      "percent": 51
     },
     {
       "call": "scrape_person",
@@ -753,7 +1027,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-7",
+      "callback_id": "callback-14",
       "event": "framenavigated",
       "kind": "listener.add"
     },
@@ -796,7 +1070,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-7",
+      "callback_id": "callback-14",
       "event": "framenavigated",
       "kind": "listener.remove"
     },
@@ -865,8 +1139,8 @@
     {
       "call": "scrape_person",
       "kind": "callback.progress",
-      "message": "Scraped certifications (7/12)",
-      "percent": 55
+      "message": "Scraped certifications (8/13)",
+      "percent": 58
     },
     {
       "call": "scrape_person",
@@ -876,7 +1150,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-8",
+      "callback_id": "callback-15",
       "event": "framenavigated",
       "kind": "listener.add"
     },
@@ -919,7 +1193,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-8",
+      "callback_id": "callback-15",
       "event": "framenavigated",
       "kind": "listener.remove"
     },
@@ -1055,8 +1329,8 @@
     {
       "call": "scrape_person",
       "kind": "callback.progress",
-      "message": "Scraped skills (8/12)",
-      "percent": 63
+      "message": "Scraped skills (9/13)",
+      "percent": 66
     },
     {
       "call": "scrape_person",
@@ -1066,7 +1340,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-9",
+      "callback_id": "callback-16",
       "event": "framenavigated",
       "kind": "listener.add"
     },
@@ -1109,7 +1383,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-9",
+      "callback_id": "callback-16",
       "event": "framenavigated",
       "kind": "listener.remove"
     },
@@ -1178,8 +1452,8 @@
     {
       "call": "scrape_person",
       "kind": "callback.progress",
-      "message": "Scraped projects (9/12)",
-      "percent": 71
+      "message": "Scraped projects (10/13)",
+      "percent": 73
     },
     {
       "call": "scrape_person",
@@ -1189,7 +1463,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-10",
+      "callback_id": "callback-17",
       "event": "framenavigated",
       "kind": "listener.add"
     },
@@ -1232,7 +1506,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-10",
+      "callback_id": "callback-17",
       "event": "framenavigated",
       "kind": "listener.remove"
     },
@@ -1263,8 +1537,8 @@
     {
       "call": "scrape_person",
       "kind": "callback.progress",
-      "message": "Scraped contact_info (10/12)",
-      "percent": 79
+      "message": "Scraped contact_info (11/13)",
+      "percent": 80
     },
     {
       "call": "scrape_person",
@@ -1274,7 +1548,13 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-11",
+      "callback_id": "callback-18",
+      "event": "response",
+      "kind": "listener.add"
+    },
+    {
+      "call": "scrape_person",
+      "callback_id": "callback-19",
       "event": "framenavigated",
       "kind": "listener.add"
     },
@@ -1317,7 +1597,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-11",
+      "callback_id": "callback-19",
       "event": "framenavigated",
       "kind": "listener.remove"
     },
@@ -1366,9 +1646,15 @@
     },
     {
       "call": "scrape_person",
+      "callback_id": "callback-20",
+      "event": "response",
+      "kind": "listener.remove"
+    },
+    {
+      "call": "scrape_person",
       "kind": "callback.progress",
-      "message": "Scraped posts (11/12)",
-      "percent": 87
+      "message": "Scraped posts (12/13)",
+      "percent": 88
     },
     {
       "call": "scrape_person",
@@ -1378,7 +1664,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-12",
+      "callback_id": "callback-21",
       "event": "framenavigated",
       "kind": "listener.add"
     },
@@ -1421,7 +1707,7 @@
     },
     {
       "call": "scrape_person",
-      "callback_id": "callback-12",
+      "callback_id": "callback-21",
       "event": "framenavigated",
       "kind": "listener.remove"
     },
@@ -1471,7 +1757,7 @@
     {
       "call": "scrape_person",
       "kind": "callback.progress",
-      "message": "Scraped comments (12/12)",
+      "message": "Scraped comments (13/13)",
       "percent": 95
     },
     {
@@ -1565,6 +1851,7 @@
       "education",
       "interests",
       "honors",
+      "volunteering",
       "languages",
       "certifications",
       "skills",
@@ -1585,7 +1872,8 @@
       "main_profile": "main_profile content",
       "posts": "posts content",
       "projects": "projects content",
-      "skills": "skills content"
+      "skills": "skills content",
+      "volunteering": "volunteering content"
     },
     "url": "https://www.linkedin.com/in/ada-lovelace/"
   },

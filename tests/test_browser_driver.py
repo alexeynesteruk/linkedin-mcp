@@ -1389,11 +1389,10 @@ class TestAmbiguousProxyFailureKeepsTheSession:
             await _feed_auth_succeeds(browser)
 
     @pytest.mark.asyncio
-    async def test_the_same_timeout_without_a_proxy_still_returns_false(
+    async def test_the_same_timeout_without_a_proxy_keeps_the_session(
         self, monkeypatch
     ):
-        # Unchanged behaviour when no proxy is configured: a broken session
-        # must still be reported as one.
+        # A timeout with no auth barrier is not evidence the session is dead.
         monkeypatch.setattr(
             "linkedin_mcp_server.config.get_config", browser_module.get_config
         )
@@ -1402,12 +1401,15 @@ class TestAmbiguousProxyFailureKeepsTheSession:
             side_effect=Exception("Page.goto: Timeout 30000ms exceeded.")
         )
 
-        with patch(
-            "linkedin_mcp_server.drivers.browser.resolve_remember_me_prompt",
-            new_callable=AsyncMock,
-            return_value=False,
+        with (
+            patch(
+                "linkedin_mcp_server.drivers.browser.resolve_remember_me_prompt",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+            pytest.raises(NetworkError, match="did not finish loading"),
         ):
-            assert await _feed_auth_succeeds(browser) is False
+            await _feed_auth_succeeds(browser)
 
     @pytest.mark.asyncio
     async def test_an_auth_barrier_under_a_proxy_still_reports_false(self, monkeypatch):

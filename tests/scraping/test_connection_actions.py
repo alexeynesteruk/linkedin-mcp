@@ -459,23 +459,24 @@ class TestConnectWithPerson:
         assert mock_page.evaluate.await_args is not None
         assert mock_page.evaluate.await_args.args[1] == "testuser"
 
-    async def test_connectable_uses_labeled_invite_anchor_click_when_no_deeplink(
+    async def test_connectable_clicks_the_keyed_connect_control_when_no_deeplink(
         self, mock_page
     ):
-        """Nov 2026 layout: when profile has labeled Connect anchor without /preload/custom-invite/, clicks the labeled Connect anchor directly (#1494)."""
+        """When Connect is a component-keyed control without the invite URL,
+        click that control rather than opening the deeplink (#1494, #1619)."""
         from linkedin_mcp_server.scraping.connection import ActionSignals
 
         text = "Jane\n\n· 2nd\n\nEngineer\n\nConnect\nMore\nAbout\n"
         post_text = "Jane\n\n· 2nd\n\nEngineer\n\nMessage\nPending\nMore\nAbout\n"
         actions = _actions(mock_page, _reads(text, post_text))
-        nov2026_signals = ActionSignals(
+        keyed_signals = ActionSignals(
             has_invite_anchor=False,
             has_compose_anchor_in_action_root=True,
             has_edit_intro_anchor=False,
             has_labeled_action_button=False,
             has_labeled_action_anchor=True,
             has_incoming_action_row=False,
-            invite_anchor_label="Invite Jane Doe to connect",
+            has_connect_control=True,
         )
 
         with (
@@ -484,7 +485,7 @@ class TestConnectWithPerson:
                 "_read_action_signals",
                 new_callable=AsyncMock,
                 side_effect=[
-                    nov2026_signals,
+                    keyed_signals,
                     _signals(compose=True, labeled_anchor=True),
                 ],
             ),
@@ -493,10 +494,10 @@ class TestConnectWithPerson:
             ) as mock_nav,
             patch.object(
                 actions,
-                "_click_labeled_invite_anchor",
+                "_click_connect_control",
                 new_callable=AsyncMock,
                 return_value=True,
-            ) as mock_click_anchor,
+            ) as mock_click_control,
             patch.object(
                 actions,
                 "_submit_profile_invite_dialog",
@@ -507,7 +508,7 @@ class TestConnectWithPerson:
             result = await actions.connect_with_person("testuser")
 
         assert result["status"] == "connected"
-        mock_click_anchor.assert_awaited_once_with("Invite Jane Doe to connect")
+        mock_click_control.assert_awaited_once_with("testuser")
         mock_submit.assert_awaited_once()
         mock_nav.assert_not_awaited()
 

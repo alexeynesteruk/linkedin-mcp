@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from difflib import SequenceMatcher
-from typing import Any
+from typing import Any, NamedTuple
 
 from linkedin_mcp_server.scraping.session import ScrapingSession
 
@@ -130,12 +130,20 @@ def merge_root_snapshots(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
 RootRead = Callable[[], Awaitable[dict[str, Any]]]
 
 
+class CollectedList(NamedTuple):
+    """The merged list read, and whether the list showed its end."""
+
+    snapshot: dict[str, Any]
+    complete: bool
+
+
 async def scroll_list_collecting(
     session: ScrapingSession, read_root: RootRead, max_rounds: int | None = None
-) -> dict[str, Any]:
+) -> CollectedList:
     """Scroll a virtualized list to its end, reading it at every step.
 
-    Returns the merged read (``merge_root_snapshots``). LinkedIn's skills list
+    Returns the merged read (``merge_root_snapshots``) and whether the list
+    stopped growing before the budget ran out. LinkedIn's skills list
     unmounts the items scrolled past (measured live 2026-09-30: three reads of
     the same page returned 335, 1,123 and 2,642 characters), so one read after
     scrolling holds whichever slice happened to be mounted, and main's text
@@ -157,6 +165,7 @@ async def scroll_list_collecting(
     snapshots = [await read_root()]
     merged = merge_root_snapshots(snapshots)
     stale = 0
+    complete = False
     for round_number in range(max(0, rounds)):
         try:
             moved = bool(await page.evaluate(SCROLL_LIST_STEP_JS))
@@ -188,8 +197,9 @@ async def scroll_list_collecting(
             if stale >= _STALE_ROUNDS:
                 logger.debug("List stopped growing after %d rounds", round_number + 1)
                 merged = grown
+                complete = True
                 break
         else:
             stale = 0
         merged = grown
-    return merged
+    return CollectedList(merged, complete)

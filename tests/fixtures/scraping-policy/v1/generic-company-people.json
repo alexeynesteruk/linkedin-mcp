@@ -97,8 +97,30 @@
       "actual_scrolls": 2,
       "call": "extract_page",
       "kind": "boundary.scroll_body",
+      "max_scrolls": 1,
+      "pause_time": 0.5,
+      "section": "section"
+    },
+    {
+      "call": "extract_page",
+      "kind": "evaluate",
+      "operation": "people_list_pager",
+      "program_digest": "0eb5642363fb",
+      "section": "section"
+    },
+    {
+      "actual_scrolls": 2,
+      "call": "extract_page",
+      "kind": "boundary.scroll_body",
       "max_scrolls": 5,
       "pause_time": 0.5,
+      "section": "section"
+    },
+    {
+      "call": "extract_page",
+      "kind": "evaluate",
+      "operation": "people_list_pager",
+      "program_digest": "0eb5642363fb",
       "section": "section"
     },
     {

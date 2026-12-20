@@ -46,7 +46,9 @@ from linkedin_mcp_server.scraping.connection import (
 from linkedin_mcp_server.scraping.connection_actions import (
     ACTION_SIGNALS_JS,
     CLICK_CONFIRM_DIALOG_PRIMARY_JS,
+    CLICK_CONNECT_CONTROL_JS,
     CLICK_INCOMING_ACCEPT_JS,
+    CLICK_MENU_CONNECT_JS,
     CLICK_WITHDRAW_ANCHOR_JS,
     CONFIRM_DIALOG_BUTTON_COUNT_JS,
     INVITATION_PENDING_JS,
@@ -402,7 +404,7 @@ def pending_top_card(labels: Labels) -> str:
   <div class="actions">
     <a href="/messaging/compose/?profileUrn=urn%3Ali%3Afsd_profile%3ADDD"
       >{labels.message}</a>
-    <a href="https://www.linkedin.com/in/florian/"
+    <a href="https://www.linkedin.com/in/{USER}/"
       aria-label="{labels.pending}">{labels.pending}</a>
     <button type="button" aria-expanded="false">{labels.more}</button>
   </div>
@@ -505,6 +507,16 @@ async def dom_page():
         try:
             browser = await p.chromium.launch(channel="chromium", headless=True)
             page = await browser.new_page()
+            # Origin-sensitive href checks (profile path, bare-origin Connect)
+            # need a LinkedIn document URL. Fulfill locally; never reach the
+            # live site. set_content keeps this URL.
+            await page.route(
+                "https://www.linkedin.com/**",
+                lambda route: route.fulfill(
+                    content_type="text/html", body="<html><body></body></html>"
+                ),
+            )
+            await page.goto(f"https://www.linkedin.com/in/{USER}/")
         except Exception as exc:  # browser binary missing
             pytest.skip(f"chromium unavailable: {exc}")
         try:
@@ -543,7 +555,9 @@ async def _state(page, html: str) -> ConnectionState:
     return detect_connection_state(signals)
 
 
-async def _click(page, html: str, program: str) -> tuple[bool, str | None]:
+async def _click(
+    page, html: str, program: str, arg: Any = None
+) -> tuple[bool, str | None]:
     """Run one click program: what it reported, and what it actually hit.
 
     Patchright evaluates in an isolated world, so page-world variables are
@@ -551,7 +565,11 @@ async def _click(page, html: str, program: str) -> tuple[bool, str | None]:
     click as a body attribute.
     """
     await page.set_content(_page_html(html))
-    clicked = bool(await page.evaluate(program))
+    clicked = bool(
+        await page.evaluate(program)
+        if arg is None
+        else await page.evaluate(program, arg)
+    )
     recorded = await page.evaluate("document.body.getAttribute('data-clicked')")
     return (clicked, recorded)
 
@@ -707,7 +725,7 @@ def pending_top_card_clickable(labels: Labels) -> str:
       onclick="event.preventDefault();
         document.body.setAttribute('data-clicked','message')"
       >{labels.message}</a>
-    <a href="https://www.linkedin.com/in/florian/" aria-label="{labels.pending}"
+    <a href="https://www.linkedin.com/in/{USER}/" aria-label="{labels.pending}"
       onclick="event.preventDefault();
         document.body.setAttribute('data-clicked','pending')"
       >{labels.pending}</a>
@@ -720,18 +738,18 @@ def pending_top_card_clickable(labels: Labels) -> str:
 
 
 def two_labeled_anchors_top_card(labels: Labels) -> str:
-    """Two labeled anchors in the action root: which one is Pending is a guess."""
+    """Two labeled profile links in the action root: which one is Pending is a guess."""
     return f"""
 <section class="topcard">
   <h1>Florian</h1>
   <div class="actions">
     <a href="/messaging/compose/?profileUrn=urn%3Ali%3Afsd_profile%3ADDD"
       >{labels.message}</a>
-    <a href="https://www.linkedin.com/in/florian/" aria-label="{labels.pending}"
+    <a href="https://www.linkedin.com/in/{USER}/" aria-label="{labels.pending}"
       onclick="event.preventDefault();
         document.body.setAttribute('data-clicked','pending')"
       >{labels.pending}</a>
-    <a href="https://www.linkedin.com/in/florian/follow/" aria-label="{labels.follow}"
+    <a href="https://www.linkedin.com/in/{USER}/" aria-label="{labels.follow}"
       onclick="event.preventDefault();
         document.body.setAttribute('data-clicked','other-labeled')"
       >{labels.follow}</a>
@@ -747,7 +765,7 @@ def pending_top_card_without_message(labels: Labels) -> str:
 <section class="topcard">
   <h1>Florian</h1>
   <div class="actions">
-    <a href="https://www.linkedin.com/in/florian/" aria-label="{labels.pending}"
+    <a href="https://www.linkedin.com/in/{USER}/" aria-label="{labels.pending}"
       onclick="event.preventDefault();
         document.body.setAttribute('data-clicked','pending')"
       >{labels.pending}</a>
@@ -867,7 +885,7 @@ class TestWithdrawAnchorIsStructural:
             dom_page,
             pending_top_card_clickable,
             (True, "pending"),
-            lambda page, html: _click(page, html, CLICK_WITHDRAW_ANCHOR_JS),
+            lambda page, html: _click(page, html, CLICK_WITHDRAW_ANCHOR_JS, USER),
         )
 
     async def test_two_labeled_anchors_are_not_guessed_between(self, dom_page):
@@ -875,7 +893,7 @@ class TestWithdrawAnchorIsStructural:
             dom_page,
             two_labeled_anchors_top_card,
             (False, None),
-            lambda page, html: _click(page, html, CLICK_WITHDRAW_ANCHOR_JS),
+            lambda page, html: _click(page, html, CLICK_WITHDRAW_ANCHOR_JS, USER),
         )
 
     async def test_a_pending_top_card_beside_sidebar_cards_is_still_clicked(
@@ -885,22 +903,22 @@ class TestWithdrawAnchorIsStructural:
             dom_page,
             _both(pending_top_card_clickable, sidebar_section),
             (True, "pending"),
-            lambda page, html: _click(page, html, CLICK_WITHDRAW_ANCHOR_JS),
+            lambda page, html: _click(page, html, CLICK_WITHDRAW_ANCHOR_JS, USER),
         )
 
     async def test_a_sidebar_card_is_never_the_pending_control(self, dom_page):
         # Without a compose anchor in the top card, the action-root walk starts
-        # from the sidebar's Message link and roots itself in the sidebar, whose
-        # one labeled anchor then reads as Pending. The read says pending here,
-        # so only the click can refuse; clicking would open a conversation with
-        # a different member.
+        # from the sidebar's Message link and roots itself in the sidebar. That
+        # labeled Message does not link back to this profile, so the read is
+        # not pending; the click still has to refuse, because clicking would
+        # open a conversation with a different member.
         build = _both(pending_top_card_without_message, sidebar_message_card)
-        await _in_every_locale(dom_page, build, "pending", _state)
+        await _in_every_locale(dom_page, build, "already_connected", _state)
         await _in_every_locale(
             dom_page,
             build,
             (False, None),
-            lambda page, html: _click(page, html, CLICK_WITHDRAW_ANCHOR_JS),
+            lambda page, html: _click(page, html, CLICK_WITHDRAW_ANCHOR_JS, USER),
         )
 
     @pytest.mark.parametrize(
@@ -913,7 +931,7 @@ class TestWithdrawAnchorIsStructural:
             dom_page,
             build,
             (False, None),
-            lambda page, html: _click(page, html, CLICK_WITHDRAW_ANCHOR_JS),
+            lambda page, html: _click(page, html, CLICK_WITHDRAW_ANCHOR_JS, USER),
         )
 
 
@@ -1230,47 +1248,170 @@ class TestSentInvitationsLookup:
         assert await dom_page.evaluate(INVITATION_PENDING_JS, USER) is False
 
 
-class TestNov2026LabeledConnectAnchor:
-    """Nov 2026 layout (#1494): Connect rendered as a profile-href <a aria-label="Invite X to connect">."""
+CONNECT_KEY = "ConnectButtonstate:invitation:urn:li:member:123_connect"
 
-    async def test_english_labeled_connect_anchor_is_connectable_not_pending(
+
+def _keyed_connect_onclick() -> str:
+    return (
+        "event.preventDefault();"
+        "document.body.setAttribute('data-clicked','connect');"
+        "const d = document.createElement('dialog');"
+        "d.setAttribute('open', '');"
+        "const b = document.createElement('button');"
+        "b.type = 'button'; b.textContent = 'x';"
+        "d.appendChild(b); document.body.appendChild(d);"
+    )
+
+
+def keyed_connect_top_card(labels: Labels, *, href: str | None = None) -> str:
+    """November 2026 Connect: a profile-or-origin link stamped with the key."""
+    target = href if href is not None else f"/in/{USER}/"
+    return f"""
+<section class="topcard">
+  <h1>Jane</h1>
+  <div class="actions">
+    <a href="{target}" componentkey="{CONNECT_KEY}"
+      aria-label="{labels.connect}"
+      onclick="{_keyed_connect_onclick()}">{labels.connect}</a>
+    <a href="/messaging/compose/?profileUrn=urn%3Ali%3Afsd_profile%3AEEE"
+      >{labels.message}</a>
+    <button type="button" aria-expanded="false">{labels.more}</button>
+  </div>
+</section>
+"""
+
+
+def labeled_connect_without_key(labels: Labels) -> str:
+    """The same labeled profile link, with no Connect key: that is Pending."""
+    return f"""
+<section class="topcard">
+  <h1>Jane</h1>
+  <div class="actions">
+    <a href="/in/{USER}/" aria-label="{labels.connect}"
+      onclick="document.body.setAttribute('data-clicked','connect')"
+      >{labels.connect}</a>
+    <a href="/messaging/compose/?profileUrn=urn%3Ali%3Afsd_profile%3AEEE"
+      >{labels.message}</a>
+    <button type="button" aria-expanded="false">{labels.more}</button>
+  </div>
+</section>
+"""
+
+
+def follow_only_with_keyed_menu(labels: Labels) -> str:
+    """Connect lives only in an already-open More menu, identified by the key."""
+    return f"""
+<section class="topcard">
+  <h1>Marc</h1>
+  <div class="actions">
+    <button type="button" aria-label="{labels.follow}">{labels.follow}</button>
+    <a href="/messaging/compose/?profileUrn=urn%3Ali%3Afsd_profile%3ACCC"
+      >{labels.message}</a>
+    <button type="button" aria-expanded="true">{labels.more}</button>
+  </div>
+</section>
+<div role="menu">
+  <div role="menuitem" componentkey="{CONNECT_KEY}"
+    onclick="{_keyed_connect_onclick()}">{labels.connect}</div>
+</div>
+"""
+
+
+def sidebar_keyed_connect(labels: Labels) -> str:
+    return f"""
+<section class="sidebar">
+  <div class="card">
+    <a href="https://www.linkedin.com/in/rahul-g/">Rahul</a>
+    <a href="/in/rahul-g/" componentkey="{CONNECT_KEY}"
+      aria-label="{labels.connect}">{labels.connect}</a>
+  </div>
+</section>
+"""
+
+
+class TestKeyedConnectControl:
+    """Connect is the component key, in every locale (#1494, #1644)."""
+
+    async def test_a_keyed_profile_link_is_connectable_in_every_locale(self, dom_page):
+        await _in_every_locale(dom_page, keyed_connect_top_card, "connectable", _state)
+
+    async def test_a_bare_origin_keyed_link_is_connectable_in_every_locale(
         self, dom_page
     ):
-        mount_dialog = (
-            "event.preventDefault();"
-            "document.body.dataset.invited = 'yes';"
-            "const d = document.createElement('dialog');"
-            "d.setAttribute('open', '');"
-            "const b = document.createElement('button');"
-            "b.type = 'button'; b.textContent = 'Send without a note';"
-            "d.appendChild(b); document.body.appendChild(d);"
+        await _in_every_locale(
+            dom_page,
+            lambda labels: keyed_connect_top_card(labels, href="/"),
+            "connectable",
+            _state,
         )
-        html = f"""<!DOCTYPE html><html lang="en"><body><main>
-          <section class="topcard">
-            <h1>Jane Doe</h1>
-            <div class="actions">
-              <a href="/in/{USER}/" aria-label="Invite Jane Doe to connect"
-                onclick="{mount_dialog}"
-                >Connect</a>
-              <a href="/messaging/compose/?profileUrn=urn%3Ali%3Afsd_profile%3AEEE"
-                >Message</a>
-              <button type="button" aria-expanded="false">More</button>
-            </div>
-          </section>
-        </main></body></html>"""
-        await dom_page.set_content(html)
 
-        actions = _actions_reading(dom_page, "Jane Doe")
-        signals = await actions._read_action_signals(USER)
-        assert detect_connection_state(signals) == "connectable"
+    async def test_a_labeled_profile_link_without_the_key_is_pending(self, dom_page):
+        """The English verb is not the signal: the same markup without the
+        key is the Pending control, in every locale including opaque labels."""
+        await _in_every_locale(dom_page, labeled_connect_without_key, "pending", _state)
 
-        # withdraw_invitation must NOT mistake this Connect anchor for Pending.
+    async def test_an_open_menu_with_the_key_is_connectable(self, dom_page):
+        await _in_every_locale(
+            dom_page, follow_only_with_keyed_menu, "connectable", _state
+        )
+
+    async def test_a_sidebar_connect_for_another_member_is_not_this_profile(
+        self, dom_page
+    ):
+        await _in_every_locale(
+            dom_page,
+            _both(follow_only_top_card, sidebar_keyed_connect),
+            "follow_only",
+            _state,
+        )
+
+    async def test_a_disabled_keyed_control_is_not_connectable(self, dom_page):
+        def build(labels: Labels) -> str:
+            return keyed_connect_top_card(labels).replace(
+                f'componentkey="{CONNECT_KEY}"',
+                f'componentkey="{CONNECT_KEY}" aria-disabled="true"',
+            )
+
+        await _in_every_locale(dom_page, build, "already_connected", _state)
+
+    async def test_withdraw_does_not_click_the_keyed_connect(self, dom_page):
+        await _in_every_locale(
+            dom_page,
+            keyed_connect_top_card,
+            (False, None),
+            lambda page, html: _click(page, html, CLICK_WITHDRAW_ANCHOR_JS, USER),
+        )
+
+    async def test_the_top_card_click_lands_on_the_keyed_control(self, dom_page):
+        await _in_every_locale(
+            dom_page,
+            keyed_connect_top_card,
+            (True, "connect"),
+            lambda page, html: _click(page, html, CLICK_CONNECT_CONTROL_JS, USER),
+        )
+
+    async def test_the_bare_origin_click_lands_on_the_keyed_control(self, dom_page):
+        await _in_every_locale(
+            dom_page,
+            lambda labels: keyed_connect_top_card(labels, href="/"),
+            (True, "connect"),
+            lambda page, html: _click(page, html, CLICK_CONNECT_CONTROL_JS, USER),
+        )
+
+    async def test_the_menu_click_lands_on_the_keyed_item(self, dom_page):
+        await _in_every_locale(
+            dom_page,
+            follow_only_with_keyed_menu,
+            (True, "connect"),
+            lambda page, html: _click(page, html, CLICK_MENU_CONNECT_JS),
+        )
+
+    async def test_withdraw_leaves_the_keyed_connect_unclicked(self, dom_page):
+        await dom_page.set_content(_page_html(keyed_connect_top_card(ENGLISH)))
+        actions = _actions_reading(dom_page, "Jane")
         withdraw = await actions.withdraw_invitation(USER)
         assert withdraw["status"] == "not_pending"
-        assert await dom_page.evaluate("document.body.dataset.invited") is None
-
         assert (
-            await actions._click_labeled_invite_anchor("Invite Jane Doe to connect")
-            is True
+            await dom_page.evaluate("document.body.getAttribute('data-clicked')")
+            is None
         )
-        assert await dom_page.evaluate("document.body.dataset.invited") == "yes"

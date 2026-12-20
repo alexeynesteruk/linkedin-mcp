@@ -114,10 +114,14 @@ async def _collect(page, rounds: int | None = None) -> list[str]:
     session = ScrapingSession(page)
     content = PageContentReader(session)
     with patch.object(ScrapingSession, "delay", _real_delay):
-        merged = await scroll_list_collecting(
+        collected = await scroll_list_collecting(
             session, lambda: content._extract_root_content(["main"]), rounds
         )
-    return [line for line in merged["text"].split("\n") if line.startswith("Skill ")]
+    return [
+        line
+        for line in collected.snapshot["text"].split("\n")
+        if line.startswith("Skill ")
+    ]
 
 
 async def _run(page, rounds: int | None = None) -> int:

@@ -34,7 +34,11 @@ import pytest
 from patchright.async_api import Page, async_playwright
 
 from linkedin_mcp_server.scraping.content import PageContentReader
-from linkedin_mcp_server.scraping.conversations import ConversationReader
+from linkedin_mcp_server.scraping.conversations import (
+    CLICK_INBOX_PAGER_JS,
+    INBOX_LIST_STATE_JS,
+    ConversationReader,
+)
 from linkedin_mcp_server.scraping.navigation import PageNavigator
 from linkedin_mcp_server.scraping.profile_page import ProfilePageReader
 from linkedin_mcp_server.scraping.session import ScrapingSession
@@ -1402,3 +1406,80 @@ class TestStableRowsAgainstRealDom:
         await serve(dom_page, "<!DOCTYPE html><html><body><main></main></body></html>")
 
         await _reader(dom_page)._wait_for_stable_rows()
+
+
+PAGER_LABELS = ("Load more", "Mehr laden", "q7n2p1")
+
+
+def _inbox_list(*, pager: str | None, extra: str = "") -> str:
+    pager_html = ""
+    if pager is not None:
+        pager_html = (
+            f'<button type="button" onclick="'
+            f"document.body.setAttribute('data-clicked','pager')"
+            f'">{pager}</button>'
+        )
+    return f"""<!DOCTYPE html><html><body><main>
+      <ul>
+        <li>
+          <label aria-label="Select conversation with Ada">Ada</label>
+          <button type="button"
+            onclick="document.body.setAttribute('data-clicked','row')"
+            >Ada</button>
+        </li>
+      </ul>
+      {pager_html}
+      {extra}
+    </main></body></html>"""
+
+
+class TestInboxPager:
+    """The inbox pager is structural: last visible main button after the last
+    conversation row, and not inside a conversation row."""
+
+    @pytest.mark.parametrize("label", PAGER_LABELS)
+    async def test_the_button_after_the_last_row_is_the_pager(self, dom_page, label):
+        await dom_page.set_content(_inbox_list(pager=label))
+        assert await dom_page.evaluate(INBOX_LIST_STATE_JS) == {
+            "rows": 1,
+            "pager": True,
+        }
+        assert await dom_page.evaluate(CLICK_INBOX_PAGER_JS) is True
+        assert (
+            await dom_page.evaluate("document.body.getAttribute('data-clicked')")
+            == "pager"
+        )
+
+    async def test_a_button_inside_a_conversation_row_is_not_the_pager(self, dom_page):
+        await dom_page.set_content(_inbox_list(pager=None))
+        assert await dom_page.evaluate(INBOX_LIST_STATE_JS) == {
+            "rows": 1,
+            "pager": False,
+        }
+        assert await dom_page.evaluate(CLICK_INBOX_PAGER_JS) is False
+        assert (
+            await dom_page.evaluate("document.body.getAttribute('data-clicked')")
+            is None
+        )
+
+    async def test_a_button_before_the_last_row_is_not_the_pager(self, dom_page):
+        html = """<!DOCTYPE html><html><body><main>
+          <button type="button">Filter</button>
+          <ul><li><label aria-label="Select conversation with Ada">Ada</label></li></ul>
+        </main></body></html>"""
+        await dom_page.set_content(html)
+        assert await dom_page.evaluate(INBOX_LIST_STATE_JS) == {
+            "rows": 1,
+            "pager": False,
+        }
+
+    async def test_an_empty_list_has_no_pager(self, dom_page):
+        await dom_page.set_content(
+            "<!DOCTYPE html><html><body><main>"
+            "<button type='button'>Load more</button>"
+            "</main></body></html>"
+        )
+        assert await dom_page.evaluate(INBOX_LIST_STATE_JS) == {
+            "rows": 0,
+            "pager": False,
+        }

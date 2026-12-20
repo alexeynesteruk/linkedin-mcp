@@ -27,7 +27,6 @@ from linkedin_mcp_server.bootstrap import (
 )
 from linkedin_mcp_server.config import get_config
 from linkedin_mcp_server.config.schema import configured_cdp_url
-from linkedin_mcp_server.sequential_tool_middleware import LOCK_FREE_TOOL_NAMES
 from linkedin_mcp_server.drivers.browser import get_profile_dir, profile_exists
 from linkedin_mcp_server.session_state import (
     get_runtime_id,
@@ -40,7 +39,7 @@ logger = logging.getLogger(__name__)
 
 META_PING_TIMEOUT_SECONDS = 10.0
 META_HEALTH_TIMEOUT_SECONDS = 30.0
-META_TOOL_NAMES: frozenset[str] = LOCK_FREE_TOOL_NAMES
+META_TOOL_NAMES: frozenset[str] = frozenset({"linkedin_health", "linkedin_ping"})
 
 ALIAS_PREFIX = "linkedin_"
 # Opt-in, because every alias is a second copy of a tool schema in the client's

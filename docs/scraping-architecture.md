@@ -17,34 +17,34 @@ a page-owning collaborator.
 | --- | --- | --- |
 | `__init__` | _(no public definitions)_ | `browser-free` |
 | `analytics` | `ANALYTICS_BASE_URL`, `AnalyticsScraper` | `browser-free` |
-| `capture` | `CaptureMode`, `CapturePlan`, `OverlayRootNotFoundError`, `RATE_LIMIT_RETRY_DELAY`, `SectionCapture`, `capture_plan_for_url()` | `page-owning` |
+| `capture` | `CLICK_PEOPLE_PAGER_JS`, `CaptureMode`, `CapturePlan`, `OverlayRootNotFoundError`, `PEOPLE_PAGER_PRESENT_JS`, `RATE_LIMIT_RETRY_DELAY`, `SectionCapture`, `capture_plan_for_url()` | `page-owning` |
 | `comment_thread` | `CLICK_MORE_COMMENTS_JS`, `COMPOSER_SELECTOR`, `MAIN_TEXT_LENGTH_JS`, `expand_comment_thread()` | `page-owning` |
 | `company` | `CompanyScraper` | `browser-free` |
-| `connection` | `ActionSignals`, `ConnectionState`, `INVITE_ANCHOR_LABELS`, `detect_connection_state()`, `invite_anchor_label()` | `browser-free` |
-| `connection_actions` | `ACTION_SIGNALS_JS`, `CLICK_CONFIRM_DIALOG_PRIMARY_JS`, `CLICK_INCOMING_ACCEPT_JS`, `CLICK_LABELED_INVITE_ANCHOR_JS`, `CLICK_MENU_INVITE_ITEM_JS`, `CLICK_WITHDRAW_ANCHOR_JS`, `CONFIRM_DIALOG_BUTTON_COUNT_JS`, `ConnectionActions`, `INVITATION_PENDING_JS`, `INVITE_DIALOG_ELEMENT_JS`, `INVITE_DIALOG_STATE_JS`, `InviteNotSent`, `MAX_INVITE_NOTE_LENGTH`, `NOTE_REQUIRED_SETTLE_SECONDS`, `OPEN_INCOMING_ROW_MORE_JS`, `OPEN_MORE_BUTTON_JS`, `ReadMainProfile`, `SENT_INVITATIONS_URL`, `WITHDRAW_SETTLE_SECONDS` | `page-owning` |
+| `connection` | `ActionSignals`, `ConnectionState`, `detect_connection_state()` | `browser-free` |
+| `connection_actions` | `ACTION_SIGNALS_JS`, `CLICK_CONFIRM_DIALOG_PRIMARY_JS`, `CLICK_CONNECT_CONTROL_JS`, `CLICK_INCOMING_ACCEPT_JS`, `CLICK_MENU_CONNECT_JS`, `CLICK_WITHDRAW_ANCHOR_JS`, `CONFIRM_DIALOG_BUTTON_COUNT_JS`, `ConnectionActions`, `INVITATION_PENDING_JS`, `INVITE_DIALOG_ELEMENT_JS`, `INVITE_DIALOG_STATE_JS`, `InviteNotSent`, `MAX_INVITE_NOTE_LENGTH`, `NOTE_REQUIRED_SETTLE_SECONDS`, `OPEN_INCOMING_ROW_MORE_JS`, `OPEN_MORE_BUTTON_JS`, `ReadMainProfile`, `SENT_INVITATIONS_URL`, `WITHDRAW_SETTLE_SECONDS` | `page-owning` |
 | `content` | `PageContentReader` | `page-owning` |
-| `contracts` | `ExtractedSection`, `FilterValidationError`, `INVALID_MESSAGE_CONTROL_REASON`, `RATE_LIMITED_SECTION_TEXT`, `SEND_INTERRUPTED_WARNING`, `THREAD_REPLY_PROFILE_URN_REFUSAL`, `before_the_reply_deadline()`, `invalid_note_reason()`, `message_action_result()`, `normalize_message()`, `rate_limited_section_error()`, `refuse_an_invalid_message()`, `refuse_an_invalid_thread_message()` | `browser-free` |
-| `conversations` | `ConversationReader`, `INBOX_FILTERS`, `INBOX_FILTER_LABELS`, `strip_select_conversation_prefix()` | `page-owning` |
+| `contracts` | `ExtractedSection`, `FilterValidationError`, `INVALID_MESSAGE_CONTROL_REASON`, `RATE_LIMITED_SECTION_TEXT`, `SEND_INTERRUPTED_WARNING`, `THREAD_REPLY_PROFILE_URN_REFUSAL`, `before_the_reply_deadline()`, `invalid_note_reason()`, `list_incomplete_section_error()`, `message_action_result()`, `normalize_message()`, `rate_limited_section_error()`, `refuse_an_invalid_message()`, `refuse_an_invalid_thread_message()`, `unsettled_page_section_error()` | `browser-free` |
+| `conversations` | `CLICK_INBOX_PAGER_JS`, `ConversationReader`, `INBOX_FILTERS`, `INBOX_FILTER_LABELS`, `INBOX_LIST_STATE_JS`, `THREAD_MENU_ITEMS_JS`, `THREAD_MENU_SURVEY_JS`, `THREAD_OPTIONS_JS`, `is_conversations_payload_response()`, `strip_select_conversation_prefix()`, `thread_categories()` | `page-owning` |
 | `extractor` | `LinkedInExtractor` | `page-owning` |
 | `feed` | `FeedScraper` | `page-owning` |
 | `feed_payload` | `POST_SLUG_URL_RE`, `append_permalink_references()`, `build_feed_references()`, `is_feed_payload_response()`, `is_permalink_payload_response()`, `permalink_paths_from_payload()` | `browser-free` |
 | `fields` | `ANALYTICS_SECTIONS`, `ANALYTICS_TIME_RANGE_SECTIONS`, `COMPANY_SECTIONS`, `PERSON_SECTIONS`, `normalize_analytics_time_range()`, `parse_analytics_sections()`, `parse_company_sections()`, `parse_person_sections()` | `browser-free` |
 | `identifiers` | `company_page_url()`, `job_id_from_listing()`, `job_id_from_path()`, `job_id_from_search_query()`, `job_view_url()`, `messaging_thread_url()`, `normalize_company_identifier()`, `normalize_job_id()`, `normalize_opaque_id()`, `normalize_person_identifier()`, `normalize_post_url()`, `normalize_profile_urn()`, `normalize_reply_thread_id()`, `normalize_thread_id()`, `person_profile_url()`, `reply_thread_path()`, `reply_thread_url()` | `browser-free` |
 | `invitations` | `CARD_LABELS_JS`, `EXPAND_NOTES_JS`, `INVITATION_KINDS`, `InvitationKind`, `InvitationReader`, `RECEIVED_COUNT_IS_ZERO_JS`, `invitations_url()`, `label_unlabeled_profiles()`, `trim_to_limit()` | `page-owning` |
-| `job_pages` | `JOB_IDS_JS`, `JobPageCapture`, `JobPageReader`, `PROMOTED_JOB_IDS_JS` | `page-owning` |
-| `job_policy` | `JOB_SEARCH_PATHS`, `RESULTS_PER_LINKEDIN_PAGE`, `SAVED_JOBS_PAGE_SIZE`, `SAVED_JOBS_PATHS`, `SAVED_JOBS_URL`, `SCROLL_BUDGET_TOTAL`, `SCROLL_DEADLINE_MAX`, `SEARCH_TIMEOUT_FRACTION`, `dropped_filters_section_error()`, `dropped_offset_section_error()`, `label_similar_jobs()`, `lost_keywords_section_error()`, `missing_description_section_error()`, `no_matching_jobs_section_error()`, `reconcile_search_references()`, `route()`, `same_job_search()` | `browser-free` |
+| `job_pages` | `APPLIED_LINE_JS`, `APPLY_READY_JS`, `APPLY_SIGNALS_JS`, `DISMISS_CLICK_RESERVE`, `EASY_APPLY_CLOSED_JS`, `EASY_APPLY_CONFIRMATION_JS`, `EASY_APPLY_DISCARD_SELECTOR`, `EASY_APPLY_FOLLOW_JS`, `EASY_APPLY_FOLLOW_SELECTOR`, `EASY_APPLY_MARK`, `EASY_APPLY_NEXT_SELECTOR`, `EASY_APPLY_OPEN_JS`, `EASY_APPLY_OPTION_TEXT_JS`, `EASY_APPLY_REDESIGNED_DIALOG`, `EASY_APPLY_STEP_JS`, `EASY_APPLY_SUBMIT_SELECTOR`, `EASY_APPLY_UPLOAD_ID`, `EASY_APPLY_UPLOAD_MARK`, `EasyApplyDraftLeftError`, `EasyApplyEdit`, `EasyApplyFormRead`, `EasyApplySubmitRead`, `JOB_IDS_JS`, `JobApplyRead`, `JobPageCapture`, `JobPageReader`, `MARK_EASY_APPLY_JS`, `ORGANIC_BEFORE_NOTICE_JS`, `PROMOTED_JOB_IDS_JS`, `SAVE_CONTROL_JS`, `SAVE_READY_JS`, `SEARCH_CARD_JS`, `SaveControlState`, `SearchCardOutcome`, `TRACKER_CARD_JS`, `TRACKER_MENU_ITEM_JS`, `TRACKER_PAGER_JS`, `TrackerCardAction`, `TrackerCardOutcome`, `TrackerListing`, `TrackerPageMove`, `easy_apply_control_selector()`, `easy_apply_label_selector()`, `easy_apply_option_selector()`, `normalise_easy_apply_text()`, `plan_easy_apply_answer()`, `plan_easy_apply_step()`, `refuse_unused_easy_apply_answers()` | `page-owning` |
+| `job_policy` | `ApplyType`, `EASY_APPLY_DRAFT_LEFT`, `EASY_APPLY_NO_CONTROL`, `EASY_APPLY_SUBMIT_UNCONFIRMED`, `EASY_APPLY_SUBMIT_UNKNOWN`, `EASY_APPLY_TYPEAHEAD_REFUSED`, `JOB_SEARCH_PATHS`, `JobsTrackerStage`, `MAX_INLINE_DISMISSALS`, `RESULTS_PER_LINKEDIN_PAGE`, `SAFETY_REDIRECT_PATH`, `SAVED_JOBS_PAGE_SIZE`, `SAVED_JOBS_PATHS`, `SAVED_JOBS_URL`, `SCROLL_BUDGET_TOTAL`, `SCROLL_DEADLINE_MAX`, `SEARCH_TIMEOUT_FRACTION`, `WORLDWIDE_GEO_ID`, `apply_link_missing_section_error()`, `dropped_filters_section_error()`, `dropped_offset_section_error()`, `easy_apply_answer_refused()`, `easy_apply_draft_section_error()`, `easy_apply_duplicate_label_error()`, `easy_apply_no_suggestion_error()`, `easy_apply_pick_unconfirmed_error()`, `easy_apply_required_unanswered_error()`, `easy_apply_unknown_answers_error()`, `easy_apply_upload_unconfirmed_error()`, `employer_apply_url()`, `label_similar_jobs()`, `lost_keywords_section_error()`, `missing_description_section_error()`, `no_matching_jobs_section_error()`, `normalize_dismiss_ids()`, `on_tracker_stage()`, `parse_posting_title()`, `posting_state()`, `reaches_the_public_internet()`, `reconcile_search_references()`, `route()`, `same_job_search()`, `tracker_page_unreachable_section_error()`, `tracker_stage_url()`, `tracker_tab_count()` | `browser-free` |
 | `jobs` | `JobScraper` | `browser-free` |
 | `link_metadata` | `RawReference`, `Reference`, `ReferenceKind`, `build_references()`, `choose_reference_text()`, `classify_link()`, `clean_heading()`, `clean_label()`, `dedupe_references()`, `derive_context()`, `normalize_reference()`, `normalize_url()` | `browser-free` |
-| `list_scroll` | `DEFAULT_LIST_ROUNDS`, `RootRead`, `SCROLL_LIST_JS`, `SCROLL_LIST_STEP_JS`, `merge_root_snapshots()`, `scroll_list_collecting()`, `weave_lines()` | `page-owning` |
+| `list_scroll` | `CollectedList`, `DEFAULT_LIST_ROUNDS`, `RootRead`, `SCROLL_LIST_JS`, `SCROLL_LIST_STEP_JS`, `merge_root_snapshots()`, `scroll_list_collecting()`, `weave_lines()` | `page-owning` |
 | `message_sender` | `MessageSender` | `page-owning` |
 | `navigation` | `PageNavigator`, `WaitUntil` | `page-owning` |
 | `person` | `PAGE_SEPARATOR`, `PersonScraper`, `SEARCH_BUDGET_FRACTION` | `page-owning` |
 | `post_comments` | `PostComments` | `browser-free` |
-| `posts` | `PostSearch` | `browser-free` |
+| `posts` | `PostSearch` | `page-owning` |
 | `profile_page` | `MessageTarget`, `MessageTargetResolution`, `ProfilePageReader`, `ReadMessageTarget` | `page-owning` |
-| `search_urls` | `CONTENT_DATE_POSTED_MAP`, `EXPERIENCE_LEVEL_MAP`, `JOB_DATE_POSTED_MAP`, `JOB_TYPE_MAP`, `NETWORK_TOKENS`, `SORT_BY_MAP`, `WORK_TYPE_MAP`, `build_company_search_url()`, `build_content_search_url()`, `build_job_search_url()`, `build_people_search_url()` | `browser-free` |
+| `search_urls` | `CONTENT_DATE_POSTED_MAP`, `CONTENT_SORT_BY_MAP`, `CONTENT_TYPE_MAP`, `EXPERIENCE_LEVEL_MAP`, `JOB_DATE_POSTED_MAP`, `JOB_TYPE_MAP`, `NETWORK_TOKENS`, `SORT_BY_MAP`, `WORK_TYPE_MAP`, `build_company_search_url()`, `build_content_search_url()`, `build_job_search_url()`, `build_people_search_url()` | `browser-free` |
 | `session` | `NAV_DELAY`, `ScrapingSession` | `page-owning` |
-| `text` | `DETAIL_CAPTURE_EN_US`, `DetailCaptureTextTable`, `JOB_POSTING_EN_US`, `JOB_SEARCH_EN_US`, `JobPostingTextTable`, `JobSearchTextTable`, `SIDEBAR_CHROME_EN`, `SidebarChromeTable`, `filter_linkedin_noise_lines()`, `neutralize_prompt_injection()`, `strip_conversation_chrome()`, `strip_linkedin_noise()`, `truncate_linkedin_noise()` | `browser-free` |
+| `text` | `CONVERSATION_ACTIONS_EN_US`, `ConversationActionTextTable`, `DETAIL_CAPTURE_EN_US`, `DetailCaptureTextTable`, `JOB_APPLY_EN_US`, `JOB_POSTING_EN_US`, `JOB_SAVE_EN_US`, `JOB_SEARCH_EN_US`, `JOB_TRACKER_EN_US`, `JobApplyTextTable`, `JobPostingTextTable`, `JobSaveTextTable`, `JobSearchTextTable`, `JobTrackerTextTable`, `SIDEBAR_CHROME_EN`, `SidebarChromeTable`, `filter_linkedin_noise_lines()`, `neutralize_prompt_injection()`, `strip_conversation_chrome()`, `strip_linkedin_noise()`, `truncate_linkedin_noise()` | `browser-free` |
 
 ## Internal import graph
 
@@ -57,15 +57,15 @@ a page-owning collaborator.
 - `connection_actions` -> `connection`, `identifiers`, `navigation`, `session`
 - `content` -> `session`, `text`
 - `contracts` -> `identifiers`, `link_metadata`
-- `conversations` -> `content`, `identifiers`, `link_metadata`, `navigation`, `profile_page`, `session`, `text`
-- `extractor` -> `analytics`, `capture`, `company`, `connection_actions`, `content`, `contracts`, `conversations`, `feed`, `invitations`, `job_pages`, `jobs`, `message_sender`, `navigation`, `person`, `post_comments`, `posts`, `profile_page`, `session`, `text`
+- `conversations` -> `content`, `contracts`, `identifiers`, `link_metadata`, `navigation`, `profile_page`, `session`, `text`
+- `extractor` -> `analytics`, `capture`, `company`, `connection_actions`, `content`, `contracts`, `conversations`, `feed`, `invitations`, `job_pages`, `job_policy`, `jobs`, `message_sender`, `navigation`, `person`, `post_comments`, `posts`, `profile_page`, `session`, `text`
 - `feed` -> `content`, `contracts`, `feed_payload`, `navigation`, `session`, `text`
 - `feed_payload` -> `link_metadata`
 - `fields` -> `capture`, `contracts`
 - `identifiers` -> _(none)_
 - `invitations` -> `content`, `contracts`, `link_metadata`, `list_scroll`, `navigation`, `session`, `text`
-- `job_pages` -> `capture`, `content`, `contracts`, `job_policy`, `link_metadata`, `navigation`, `session`, `text`
-- `job_policy` -> `identifiers`, `link_metadata`
+- `job_pages` -> `capture`, `content`, `contracts`, `identifiers`, `job_policy`, `link_metadata`, `navigation`, `session`, `text`
+- `job_policy` -> `identifiers`, `link_metadata`, `text`
 - `jobs` -> `capture`, `contracts`, `identifiers`, `job_pages`, `job_policy`, `link_metadata`, `navigation`, `search_urls`, `session`, `text`
 - `link_metadata` -> `identifiers`
 - `list_scroll` -> `session`
@@ -73,7 +73,7 @@ a page-owning collaborator.
 - `navigation` -> `session`
 - `person` -> `capture`, `contracts`, `fields`, `identifiers`, `link_metadata`, `navigation`, `profile_page`, `search_urls`, `session`, `text`
 - `post_comments` -> `capture`, `contracts`, `identifiers`, `link_metadata`
-- `posts` -> `capture`, `contracts`, `link_metadata`, `search_urls`
+- `posts` -> `capture`, `contracts`, `link_metadata`, `search_urls`, `session`
 - `profile_page` -> `session`
 - `search_urls` -> `contracts`
 - `session` -> _(none)_
@@ -81,13 +81,18 @@ a page-owning collaborator.
 
 ## `LinkedInExtractor` public coroutine surface
 
+- `archive_conversation`
+- `archive_job`
 - `click_button_by_text`
 - `connect_with_person`
+- `dismiss_job`
 - `extract_feed`
 - `extract_page`
 - `get_company_employees`
 - `get_conversation`
+- `get_easy_apply_form`
 - `get_inbox`
+- `get_job_apply_url`
 - `get_my_analytics`
 - `get_my_profile`
 - `get_page_text`
@@ -95,6 +100,8 @@ a page-owning collaborator.
 - `get_post_comments`
 - `get_saved_jobs`
 - `get_sidebar_profiles`
+- `reply_to_conversation`
+- `save_job`
 - `scrape_company`
 - `scrape_job`
 - `scrape_person`
@@ -104,6 +111,8 @@ a page-owning collaborator.
 - `search_people`
 - `search_posts`
 - `send_message`
+- `submit_easy_apply`
+- `unsave_job`
 - `withdraw_invitation`
 
 ## `LinkedInExtractor` construction-state allowlist

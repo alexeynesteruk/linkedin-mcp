@@ -285,7 +285,8 @@ class TestServerRegistration:
 
 class TestMetaToolsSkipTheScraperLock:
     def test_the_lock_free_names_are_the_meta_tools(self):
-        assert LOCK_FREE_TOOL_NAMES == META_TOOL_NAMES
+        assert META_TOOL_NAMES < LOCK_FREE_TOOL_NAMES
+        assert "get_session_status" in LOCK_FREE_TOOL_NAMES
 
     async def test_health_answers_while_another_process_holds_the_profile(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

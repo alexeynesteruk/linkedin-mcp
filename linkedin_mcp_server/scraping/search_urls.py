@@ -60,9 +60,34 @@ CONTENT_DATE_POSTED_MAP = {
     "past_month": "past-month",
 }
 
+# Content-search ``contentType`` facet: the "Content type" menu's options,
+# keyed by their label, valued by the token LinkedIn writes into the URL.
+# Measured on the live menu; the labels are not the tokens ("Images" writes
+# "photos", "Job posts" writes "jobs"). There is no Articles option.
+CONTENT_TYPE_MAP = {
+    "videos": "videos",
+    "images": "photos",
+    "job_posts": "jobs",
+    "live_videos": "liveVideos",
+    "documents": "documents",
+}
+
+CONTENT_SORT_BY_MAP = {
+    "date": "date_posted",
+    "relevance": "relevance",
+}
+
 # Valid tokens for the people-search ``network`` facet.
 # LinkedIn accepts "F" (1st-degree), "S" (2nd-degree), "O" (3rd-degree and beyond).
 NETWORK_TOKENS = ("F", "S", "O")
+
+# The ``connectionOf`` facet takes a member's profile id, the ``ACoA...`` value
+# ``get_person_profile`` returns as ``profile_urn``. A vanity name or any other
+# string is accepted by the URL and then dropped, so it is refused here. The
+# ``urn:li:fsd_profile:`` form is accepted and reduced to the bare id the facet
+# carries.
+_PROFILE_URN_PREFIX = "urn:li:fsd_profile:"
+_CONNECTION_OF_ID = re.compile(r"ACoA[A-Za-z0-9_-]+")
 
 
 def _normalize_csv(value: str, mapping: dict[str, str]) -> str:
@@ -127,14 +152,15 @@ def build_people_search_url(
     network: list[str] | None = None,
     current_company: str | None = None,
     geo_urn: list[str] | None = None,
+    connection_of: str | None = None,
 ) -> str:
     """Build a LinkedIn people search URL, refusing filters LinkedIn ignores.
 
     Both refusals happen before a URL exists, so a workflow calling this can
     never navigate on a filter LinkedIn would swallow. An unknown ``network``
-    token and a plain-text ``currentCompany`` are each accepted by the URL and
-    then dropped, which answers with the unfiltered result set while the
-    request still reads as filtered.
+    token, a plain-text ``currentCompany``, and a ``connectionOf`` that is not
+    a profile id are each accepted by the URL and then dropped, which answers
+    with the unfiltered result set while the request still reads as filtered.
     """
     if network is not None:
         invalid = [t for t in network if t not in NETWORK_TOKENS]
@@ -162,6 +188,18 @@ def build_people_search_url(
                 f"and copy geoUrn from the result URL."
             )
 
+    connection_of_id = (
+        connection_of.removeprefix(_PROFILE_URN_PREFIX) if connection_of else None
+    )
+    if connection_of_id is not None and not _CONNECTION_OF_ID.fullmatch(
+        connection_of_id
+    ):
+        raise FilterValidationError(
+            f"connection_of must be a LinkedIn profile id (e.g. 'ACoAAB...'); "
+            f"got {connection_of!r}. A vanity name is silently ignored by "
+            f'LinkedIn. Look up the id via get_person_profile -> "profile_urn".'
+        )
+
     params = f"keywords={quote_plus(keywords)}"
     if location:
         params += f"&location={quote_plus(location)}"
@@ -173,6 +211,8 @@ def build_people_search_url(
         params += f"&geoUrn={_encode_list_facet(geo_urn)}"
     if current_company:
         params += f"&currentCompany={_encode_list_facet([current_company])}"
+    if connection_of_id:
+        params += f"&connectionOf={_encode_list_facet([connection_of_id])}"
 
     return f"https://www.linkedin.com/search/results/people/?{params}"
 
@@ -194,6 +234,8 @@ def build_company_search_url(keywords: str) -> str:
 def build_content_search_url(
     keywords: str,
     date_posted: str | None = None,
+    content_type: str | None = None,
+    sort_by: str | None = None,
 ) -> str:
     """Build a LinkedIn content (post) search URL.
 
@@ -208,6 +250,13 @@ def build_content_search_url(
     reaches LinkedIn in the form it recognizes. An unmapped value is refused
     here rather than sent, because LinkedIn ignores one instead of rejecting
     it and answers an unfiltered search that reads as a filtered one.
+
+    ``content_type`` is refused the same way and for the same reason. It is
+    written after ``datePosted``, the order the live page produces.
+
+    ``sort_by`` accepts ``date`` for Latest and ``relevance`` for Top match.
+    It uses its own JSON-list facet, unlike job search's ``sortBy=DD|R``.
+    Omission keeps LinkedIn's default ordering.
     """
     if (
         date_posted is not None
@@ -219,8 +268,34 @@ def build_content_search_url(
             f"{list(CONTENT_DATE_POSTED_MAP)!r}."
         )
 
+    if (
+        content_type is not None
+        and content_type.strip()
+        and content_type.strip() not in CONTENT_TYPE_MAP
+    ):
+        raise FilterValidationError(
+            f"Invalid content_type {content_type!r}; expected one of "
+            f"{list(CONTENT_TYPE_MAP)!r}."
+        )
+
+    if (
+        sort_by is not None
+        and sort_by.strip()
+        and sort_by.strip() not in CONTENT_SORT_BY_MAP
+    ):
+        raise FilterValidationError(
+            f"Invalid sort_by {sort_by!r}; expected one of "
+            f"{list(CONTENT_SORT_BY_MAP)!r}."
+        )
+
     params = f"keywords={quote_plus(keywords)}&origin=FACETED_SEARCH"
     if date_posted and date_posted.strip():
         token = CONTENT_DATE_POSTED_MAP.get(date_posted.strip(), date_posted.strip())
         params += f"&datePosted={_encode_list_facet([token])}"
+    if content_type and content_type.strip():
+        token = CONTENT_TYPE_MAP[content_type.strip()]
+        params += f"&contentType={_encode_list_facet([token])}"
+    if sort_by and sort_by.strip():
+        token = CONTENT_SORT_BY_MAP[sort_by.strip()]
+        params += f"&sortBy={_encode_list_facet([token])}"
     return f"https://www.linkedin.com/search/results/content/?{params}"

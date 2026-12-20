@@ -270,6 +270,7 @@ class TestScrapePersonUrls:
             "education",
             "interests",
             "honors",
+            "volunteering",
             "languages",
             "certifications",
             "skills",
@@ -301,18 +302,18 @@ class TestScrapePersonUrls:
         page_urls = [call.args[0] for call in mock_extract.call_args_list]
         overlay_urls = [call.args[0] for call in mock_overlay.call_args_list]
         all_urls = page_urls + overlay_urls
-        # 11 full-page sections + 1 overlay (contact_info)
-        assert len(page_urls) == 11
+        # 12 full-page sections + 1 overlay (contact_info)
+        assert len(page_urls) == 12
         assert len(overlay_urls) == 1
         assert [
             capture_call.kwargs["plan"].mode
             for capture_call in mock_extract.call_args_list
         ] == [
-            CaptureMode.STANDARD,
-            *([CaptureMode.DETAILS] * 6),
+            CaptureMode.SETTLE,
+            *([CaptureMode.DETAILS] * 7),
             CaptureMode.DETAILS | CaptureMode.SKILLS,
             CaptureMode.DETAILS,
-            CaptureMode.ACTIVITY,
+            CaptureMode.ACTIVITY | CaptureMode.POST_PERMALINKS,
             CaptureMode.ACTIVITY,
         ]
         assert mock_overlay.call_args.kwargs["plan"].mode is CaptureMode.OVERLAY
@@ -322,6 +323,7 @@ class TestScrapePersonUrls:
         assert any("/details/education/" in u for u in all_urls)
         assert any("/details/interests/" in u for u in all_urls)
         assert any("/details/honors/" in u for u in all_urls)
+        assert any("/details/volunteering-experiences/" in u for u in all_urls)
         assert any("/details/languages/" in u for u in all_urls)
         assert any("/details/certifications/" in u for u in all_urls)
         assert any("/details/skills/" in u for u in all_urls)
@@ -484,7 +486,7 @@ class TestScrapePersonUrls:
         assert [
             capture_call.kwargs["plan"].mode
             for capture_call in mock_extract.call_args_list
-        ] == [CaptureMode.STANDARD, CaptureMode.DETAILS]
+        ] == [CaptureMode.SETTLE, CaptureMode.DETAILS]
         for capture_call in mock_extract.call_args_list:
             assert capture_call.kwargs["plan"].max_scrolls == 15
 
@@ -536,10 +538,10 @@ class TestScrapePersonUrls:
             for url, _section_name, _plan in calls
         ] == [suffix for suffix, _is_overlay in table.values()]
         assert [plan.mode for _url, _section_name, plan in calls] == [
-            CaptureMode.STANDARD,
+            CaptureMode.SETTLE,
             CaptureMode.OVERLAY,
             CaptureMode.DETAILS,
-            CaptureMode.ACTIVITY,
+            CaptureMode.ACTIVITY | CaptureMode.POST_PERMALINKS,
             CaptureMode.STANDARD,
         ]
         assert [plan.max_scrolls for _url, _section_name, plan in calls] == [
@@ -1026,6 +1028,7 @@ class TestMissingContactOverlay:
 
         assert events == [
             ("goto", f"{base}/"),
+            *[("delay", 0.5)] * 9,
             ("delay", 2.0),
             ("goto", overlay),
             ("delay", 2.0),
@@ -1060,6 +1063,7 @@ class TestMissingContactOverlay:
 
         assert events == [
             ("goto", f"{base}/"),
+            *[("delay", 0.5)] * 9,
             ("delay", 2.0),
             ("goto", overlay),
             ("delay", 5.0),
@@ -1087,7 +1091,12 @@ class TestMissingContactOverlay:
         with self.browser(scraper, mock_page, pages, events, redirects={me: profile}):
             result = await scraper.get_my_profile(sections={"contact_info"})
 
-        assert events == [("goto", me), ("delay", 2.0), ("goto", overlay)]
+        assert events == [
+            ("goto", me),
+            *[("delay", 0.5)] * 6,
+            ("delay", 2.0),
+            ("goto", overlay),
+        ]
         assert result["url"] == profile
         assert result["sections"] == {"main_profile": PROFILE_TEXT}
         assert result["section_errors"] == {"contact_info": _missing_root(overlay)}

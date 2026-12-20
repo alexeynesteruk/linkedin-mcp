@@ -40,6 +40,8 @@ def register_post_tools(
         keywords: str,
         ctx: Context,
         date_posted: str | None = None,
+        content_type: str | None = None,
+        sort_by: str | None = None,
         max_pages: Annotated[int, Field(ge=1, le=10)] = 3,
     ) -> dict[str, Any]:
         """
@@ -58,6 +60,13 @@ def register_post_tools(
                 "past-week", "past-month"; the "past_24_hours" / "past_week" /
                 "past_month" spellings used by search_jobs are accepted too.
                 Omit for any time.
+            content_type: Optional "Content type" filter. One of "videos",
+                "images", "job_posts", "live_videos", "documents". Omit for
+                every content type.
+            sort_by: Optional sort. "date" for Latest, "relevance" for Top
+                match. Omit to keep LinkedIn's default ordering. An explicit
+                sort dropped or changed in the settled URL is reported as
+                section_errors.search_results.error_type "filters_dropped".
             max_pages: Scroll depth as result "pages" of ~5 scrolls each
                 (1-10, default 3). Content search is an infinite scroll, so
                 this caps how far the page is scrolled rather than fetching
@@ -77,15 +86,23 @@ def register_post_tools(
         try:
             try:
                 # Refused before the browser, as in search_people (#1429).
-                build_content_search_url(keywords, date_posted=date_posted)
+                build_content_search_url(
+                    keywords,
+                    date_posted=date_posted,
+                    content_type=content_type,
+                    sort_by=sort_by,
+                )
             except FilterValidationError as e:
                 raise ToolError(str(e)) from e
 
             extractor = await get_ready_extractor(ctx, tool_name="search_posts")
             logger.info(
-                "Searching posts: keywords='%s', date_posted='%s', max_pages=%d",
+                "Searching posts: keywords='%s', date_posted='%s', "
+                "content_type='%s', sort_by='%s', max_pages=%d",
                 keywords,
                 date_posted,
+                content_type,
+                sort_by,
                 max_pages,
             )
 
@@ -98,6 +115,8 @@ def register_post_tools(
                     keywords,
                     date_posted=date_posted,
                     max_pages=max_pages,
+                    content_type=content_type,
+                    sort_by=sort_by,
                 )
             except FilterValidationError as e:
                 # Validation messages carry actionable detail; surface them as

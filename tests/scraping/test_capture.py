@@ -93,7 +93,9 @@ class TestExtractPage:
         explicit_capture.assert_awaited_once_with(
             url,
             "posts",
-            CapturePlan(CaptureMode.ACTIVITY, max_scrolls=7),
+            CapturePlan(
+                CaptureMode.ACTIVITY | CaptureMode.POST_PERMALINKS, max_scrolls=7
+            ),
         )
 
     async def test_extract_page_returns_empty_on_failure(self, mock_page):
@@ -778,11 +780,18 @@ class TestActivityFeedExtraction:
             patch(
                 "linkedin_mcp_server.scraping.capture.scroll_list_collecting",
                 new_callable=AsyncMock,
-                return_value={
-                    "source": "root",
-                    "text": "Skills\nAI Agents\nLangGraph",
-                    "references": [],
-                },
+                return_value=type(
+                    "Collected",
+                    (),
+                    {
+                        "snapshot": {
+                            "source": "root",
+                            "text": "Skills\nAI Agents\nLangGraph",
+                            "references": [],
+                        },
+                        "complete": True,
+                    },
+                )(),
             ) as mock_list_scroll,
             patch(
                 "linkedin_mcp_server.scraping.session.scroll_to_bottom",
@@ -1045,7 +1054,7 @@ class TestCompanyPeopleExtraction:
         assert "/in/" in wait_predicate
         assert "querySelectorAll" in wait_predicate
         assert wait_kwargs["timeout"] == 5000
-        mock_scroll.assert_awaited_once()
+        assert mock_scroll.await_count == 2
 
     async def test_continues_extraction_on_wait_timeout(self, mock_page):
         """When the hydration wait times out (genuinely empty listing), the
@@ -1085,8 +1094,159 @@ class TestCompanyPeopleExtraction:
                 plan=CapturePlan(CaptureMode.COMPANY_PEOPLE),
             )
 
-        mock_scroll.assert_awaited_once()
+        assert mock_scroll.await_count == 2
         assert result.text  # non-empty placeholder text from the mock
+
+    async def test_clicks_the_people_pager_until_it_disappears(self, mock_page):
+        """A visible pager is clicked, then the next probe sees the end.
+
+        Stopping after the first batch, or treating a content dict as a pager,
+        leaves later employees unread. The click program is what grows the list.
+        """
+        clicks: list[str] = []
+        content = {
+            "source": "root",
+            "text": "Ada Lovelace\nGrace Hopper",
+            "references": [],
+        }
+
+        async def evaluate(js: str, arg=None):
+            if "people_list_pager_click" in js:
+                clicks.append("click")
+                return True
+            if "people_list_pager" in js:
+                return len(clicks) == 0
+            return content
+
+        mock_page.evaluate = evaluate
+        mock_page.wait_for_function = AsyncMock()
+        capture = _capture(mock_page)
+        with (
+            patch(
+                "linkedin_mcp_server.scraping.session.scroll_to_bottom",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "linkedin_mcp_server.scraping.session.detect_rate_limit",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "linkedin_mcp_server.scraping.session.handle_modal_close",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+            patch(
+                "linkedin_mcp_server.scraping.session.asyncio.sleep",
+                new_callable=AsyncMock,
+            ),
+        ):
+            result = await capture._capture_once(
+                "https://www.linkedin.com/company/anthropicresearch/people/",
+                section_name="employees",
+                plan=CapturePlan(CaptureMode.COMPANY_PEOPLE, max_scrolls=3),
+            )
+
+        assert clicks == ["click"]
+        assert result.text == "Ada Lovelace\nGrace Hopper"
+        assert result.error is None
+
+    async def test_a_people_pager_that_outlasts_the_budget_is_incomplete(
+        self, mock_page
+    ):
+        """When the pager is still there after max_scrolls clicks, the text
+        that loaded is kept and the section error says the list was cut off."""
+        clicks = 0
+        content = {
+            "source": "root",
+            "text": "Ada Lovelace",
+            "references": [],
+        }
+
+        async def evaluate(js: str, arg=None):
+            nonlocal clicks
+            if "people_list_pager_click" in js:
+                clicks += 1
+                return True
+            if "people_list_pager" in js:
+                return True
+            return content
+
+        mock_page.evaluate = evaluate
+        mock_page.wait_for_function = AsyncMock()
+        capture = _capture(mock_page)
+        with (
+            patch(
+                "linkedin_mcp_server.scraping.session.scroll_to_bottom",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "linkedin_mcp_server.scraping.session.detect_rate_limit",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "linkedin_mcp_server.scraping.session.handle_modal_close",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+            patch(
+                "linkedin_mcp_server.scraping.session.asyncio.sleep",
+                new_callable=AsyncMock,
+            ),
+        ):
+            result = await capture._capture_once(
+                "https://www.linkedin.com/company/anthropicresearch/people/",
+                section_name="employees",
+                plan=CapturePlan(CaptureMode.COMPANY_PEOPLE, max_scrolls=2),
+            )
+
+        assert clicks == 2
+        assert result.text == "Ada Lovelace"
+        assert result.error is not None
+        assert result.error["error_type"] == "list_incomplete"
+
+    async def test_people_search_does_not_run_the_company_pager(self, mock_page):
+        """``/search/results/people/`` is not a company ``/people/`` listing.
+
+        A pager keyed on the substring ``/people/`` would click through search
+        results and invent an incomplete list there.
+        """
+        programs: list[str] = []
+        content = {
+            "source": "root",
+            "text": "Search results for Ada. " * 10,
+            "references": [],
+        }
+
+        async def evaluate(js: str, arg=None):
+            programs.append(js)
+            return content
+
+        mock_page.evaluate = evaluate
+        mock_page.wait_for_function = AsyncMock()
+        capture = _capture(mock_page)
+        with (
+            patch(
+                "linkedin_mcp_server.scraping.session.scroll_to_bottom",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "linkedin_mcp_server.scraping.session.detect_rate_limit",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "linkedin_mcp_server.scraping.session.handle_modal_close",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+        ):
+            await capture._capture_once(
+                "https://www.linkedin.com/search/results/people/?keywords=Ada",
+                section_name="search_results",
+                plan=CapturePlan(CaptureMode.SEARCH_RESULTS),
+            )
+
+        assert programs
+        assert not any("people_list_pager" in js for js in programs)
 
 
 class TestSearchResultsExtraction:
@@ -2134,11 +2294,11 @@ class TestCapturePlans:
             ("https://www.linkedin.com/in/ada/", CaptureMode.STANDARD),
             (
                 "https://www.linkedin.com/in/ada/recent-activity/all/",
-                CaptureMode.ACTIVITY,
+                CaptureMode.ACTIVITY | CaptureMode.POST_PERMALINKS,
             ),
             (
                 "https://www.linkedin.com/company/acme/posts/?viewAsMember=true",
-                CaptureMode.ACTIVITY,
+                CaptureMode.ACTIVITY | CaptureMode.POST_PERMALINKS,
             ),
             (
                 "https://www.linkedin.com/search/results/people/"

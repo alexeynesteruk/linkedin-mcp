@@ -26,9 +26,11 @@ from linkedin_mcp_server.scraping.content import PageContentReader
 from linkedin_mcp_server.scraping.conversations import (
     ConversationReader,
     _IndexGap,
+    _PAGE_TIME_ZONE_JS,
     _StoppedRow,
     _ThreadRefScan,
     _ThreadResolution,
+    _time_zone_from_page,
     strip_select_conversation_prefix,
 )
 from linkedin_mcp_server.scraping.link_metadata import Reference
@@ -144,6 +146,7 @@ def _scan(
     first_index_gap: _IndexGap | None = None,
     start_thread_id: str | None = None,
     rows_available: bool = True,
+    list_incomplete: bool = False,
 ) -> _ThreadRefScan:
     return _ThreadRefScan(
         refs=list(refs),
@@ -151,6 +154,7 @@ def _scan(
         first_index_gap=first_index_gap,
         start_thread_id=start_thread_id,
         rows_available=rows_available,
+        list_incomplete=list_incomplete,
     )
 
 
@@ -236,7 +240,8 @@ class TestExtractConversationThreadRefs:
         captured: dict[str, object] = {}
 
         async def fake_evaluate(_js: str, arg: dict | None = None) -> dict:
-            captured["arg"] = arg
+            if arg is not None:
+                captured["arg"] = arg
             return _outcome()
 
         mock_page.evaluate = fake_evaluate
@@ -274,6 +279,103 @@ class TestExtractConversationThreadRefs:
         assert outcome == _ThreadRefScan(refs=[], rows_available=False)
         mock_page.evaluate.assert_not_awaited()
         scroll.assert_not_awaited()
+
+
+class TestPageTimeZone:
+    """Message times are bare clock strings; the zone is what makes them times."""
+
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            (
+                {"id": "Asia/Kolkata", "offsetMinutes": 330},
+                {"id": "Asia/Kolkata", "utc_offset": "+05:30"},
+            ),
+            (
+                {"id": "America/St_Johns", "offsetMinutes": -150},
+                {"id": "America/St_Johns", "utc_offset": "-02:30"},
+            ),
+            ({"id": "UTC", "offsetMinutes": 0}, {"id": "UTC", "utc_offset": "+00:00"}),
+            # What a page in a zero-offset zone actually answers.
+            (
+                {"id": "Etc/UTC", "offsetMinutes": -0.0},
+                {"id": "Etc/UTC", "utc_offset": "+00:00"},
+            ),
+            (
+                {"id": "Asia/Kolkata", "offsetMinutes": 330.0},
+                {"id": "Asia/Kolkata", "utc_offset": "+05:30"},
+            ),
+            ({"id": None, "offsetMinutes": 60}, {"utc_offset": "+01:00"}),
+            ({"id": "", "offsetMinutes": -600}, {"utc_offset": "-10:00"}),
+        ],
+    )
+    def test_the_page_answer_becomes_a_name_and_an_offset(
+        self, raw: dict[str, Any], expected: dict[str, str]
+    ):
+        assert _time_zone_from_page(raw) == expected
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            None,
+            "Europe/Berlin",
+            {"id": "Europe/Berlin"},
+            {"id": "Europe/Berlin", "offsetMinutes": True},
+            {"id": "Europe/Berlin", "offsetMinutes": "60"},
+            {"id": "Europe/Berlin", "offsetMinutes": 1.5},
+            {"id": "Europe/Berlin", "offsetMinutes": 1440},
+            {"id": "Europe/Berlin", "offsetMinutes": -1440},
+        ],
+    )
+    def test_an_answer_without_a_real_offset_names_no_zone(self, raw: Any):
+        assert _time_zone_from_page(raw) is None
+
+    async def test_a_read_conversation_names_the_zone_of_its_times(self, mock_page):
+        reader = _reader(mock_page)
+        mock_page.evaluate = AsyncMock(
+            return_value={"id": "Europe/Kyiv", "offsetMinutes": 120}
+        )
+        with (
+            patch.object(PageNavigator, "_navigate_to_page", new_callable=AsyncMock),
+            patch.object(reader, "_wait_for_main_text", new_callable=AsyncMock),
+            patch.object(
+                reader, "_scroll_main_scrollable_region", new_callable=AsyncMock
+            ),
+            patch.object(
+                PageContentReader,
+                "_extract_root_content",
+                new_callable=AsyncMock,
+                return_value=_root("Ada Lovelace 8:20 PM\nSee you on Tuesday"),
+            ),
+        ):
+            result = await reader.get_conversation(thread_id="2-abc")
+
+        assert result["time_zone"] == {"id": "Europe/Kyiv", "utc_offset": "+02:00"}
+        assert result["sections"] == {
+            "conversation": "Ada Lovelace 8:20 PM\nSee you on Tuesday"
+        }
+
+    async def test_a_result_without_text_is_not_asked_about_its_zone(self, mock_page):
+        reader = _reader(mock_page)
+        mock_page.evaluate = AsyncMock(
+            return_value={"id": "Europe/Kyiv", "offsetMinutes": 120}
+        )
+
+        result = await reader._add_time_zone({"url": mock_page.url, "sections": {}})
+
+        assert result == {"url": mock_page.url, "sections": {}}
+        mock_page.evaluate.assert_not_awaited()
+
+    async def test_a_page_that_cannot_answer_keeps_the_read(self, mock_page):
+        from patchright.async_api import Error as PlaywrightError
+
+        reader = _reader(mock_page)
+        mock_page.evaluate = AsyncMock(side_effect=PlaywrightError("page closed"))
+        read = {"url": mock_page.url, "sections": {"inbox": "Ada Lovelace 8:20 PM"}}
+
+        result = await reader._add_time_zone(dict(read))
+
+        assert result == read
 
     async def test_the_row_wait_is_structural_attached_and_bounded(self, mock_page):
         """Selector, state and timeout, none of which the refs themselves show.
@@ -313,6 +415,9 @@ class TestExtractConversationThreadRefs:
                 order.append("scroll")
                 scrolled += 1
                 return True
+            if "inbox_list_state" in js:
+                order.append("pager")
+                return {"rows": 2 if scrolled >= 2 else 1, "pager": False}
             order.append("rows")
             rows = [_row("Ada", "2-ada")]
             if scrolled >= 2:
@@ -326,7 +431,7 @@ class TestExtractConversationThreadRefs:
             limit=None, context="inbox", scroll_attempts=2
         )
 
-        assert order == ["wait", "scroll", "scroll", "rows"]
+        assert order == ["wait", "scroll", "scroll", "pager", "pager", "rows"]
         assert [ref["url"] for ref in outcome.refs] == [
             "/messaging/thread/2-ada/",
             "/messaging/thread/2-grace/",
@@ -1319,6 +1424,109 @@ class TestGetInbox:
         scan.assert_not_awaited()
 
 
+class TestLoadMoreInboxRows:
+    async def test_clicks_until_the_limit_is_on_the_page(self, mock_page):
+        reader = _reader(mock_page)
+        rows = 10
+        clicks = 0
+
+        async def evaluate(js: str, arg=None):
+            nonlocal rows, clicks
+            if "inbox_list_pager" in js:
+                clicks += 1
+                rows += 10
+                return True
+            if "inbox_list_state" in js:
+                return {"rows": rows, "pager": True}
+            return _outcome()
+
+        mock_page.evaluate = evaluate
+
+        assert await reader._load_more_inbox_rows(20) is None
+        assert clicks == 1
+        assert rows == 20
+
+    async def test_stops_when_the_pager_is_gone(self, mock_page):
+        reader = _reader(mock_page)
+
+        async def evaluate(js: str, arg=None):
+            if "inbox_list_state" in js:
+                return {"rows": 8, "pager": False}
+            raise AssertionError(js)
+
+        mock_page.evaluate = evaluate
+
+        assert await reader._load_more_inbox_rows(20) is None
+
+    async def test_a_pager_that_outlasts_the_budget_is_incomplete(self, mock_page):
+        reader = _reader(mock_page)
+        clicks = 0
+
+        async def evaluate(js: str, arg=None):
+            nonlocal clicks
+            if "inbox_list_pager" in js:
+                clicks += 1
+                return True
+            if "inbox_list_state" in js:
+                return {"rows": 10, "pager": True}
+            raise AssertionError(js)
+
+        mock_page.evaluate = evaluate
+
+        error = await reader._load_more_inbox_rows(20)
+        assert clicks == 2  # limit 20 → budget max(1, 20 // 10)
+        assert error is not None
+        assert error["error_type"] == "list_incomplete"
+
+    async def test_a_content_dict_is_not_a_list_state(self, mock_page):
+        """Unrelated mocks return extraction payloads. Those must not look
+        like a pager, or every inbox read would report an incomplete list."""
+        reader = _reader(mock_page)
+        mock_page.evaluate = AsyncMock(return_value=_root("Inbox text"))
+
+        assert await reader._load_more_inbox_rows(20) is None
+
+    async def test_get_inbox_keeps_the_text_beside_an_incomplete_list(self, mock_page):
+        reader = _reader(mock_page)
+
+        async def evaluate(js: str, arg=None):
+            if "inbox_list_state" in js:
+                return {"rows": 10, "pager": True}
+            if "inbox_list_pager" in js:
+                return True
+            return _outcome()
+
+        mock_page.evaluate = evaluate
+        with (
+            patch.object(PageNavigator, "_navigate_to_page", new_callable=AsyncMock),
+            patch.object(reader, "_wait_for_main_text", new_callable=AsyncMock),
+            patch.object(
+                reader, "_scroll_main_scrollable_region", new_callable=AsyncMock
+            ),
+            patch.object(
+                PageContentReader,
+                "_extract_root_content",
+                new_callable=AsyncMock,
+                return_value=_root("Ada Lovelace"),
+            ),
+            patch.object(
+                reader,
+                "_extract_conversation_thread_refs",
+                new_callable=AsyncMock,
+                return_value=_scan(),
+            ),
+        ):
+            result = await reader.get_inbox(limit=20)
+
+        assert result["sections"] == {"inbox": "Ada Lovelace"}
+        assert result["section_errors"]["inbox"]["error_type"] == "list_incomplete"
+
+    async def test_a_scan_that_saw_the_pager_reports_incomplete(self, mock_page):
+        result = await TestGetInbox()._inbox(mock_page, _scan(list_incomplete=True))
+        assert result["sections"] == {"inbox": "Inbox text"}
+        assert result["section_errors"]["inbox"]["error_type"] == "list_incomplete"
+
+
 class TestGetInboxFilter:
     """The filter pill must hold on both pages, or no row is attributed."""
 
@@ -2025,7 +2233,10 @@ class TestSearchConversations:
             result = await reader.search_conversations("nobody")
 
         assert mock_page.wait_for_selector.await_count == 1
-        mock_page.evaluate.assert_not_awaited()
+        assert [
+            _PAGE_TIME_ZONE_JS in call.args[0]
+            for call in mock_page.evaluate.await_args_list
+        ] == [True]
         assert result == {
             "url": mock_page.url,
             "sections": {"search_results": "No messages yet!"},

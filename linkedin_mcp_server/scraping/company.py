@@ -46,6 +46,7 @@ class CompanyScraper:
         company_name: str,
         requested: set[str],
         callbacks: ProgressCallback | None = None,
+        max_scrolls: int | None = None,
     ) -> dict[str, Any]:
         """Scrape a company profile with configurable sections.
 
@@ -62,7 +63,7 @@ class CompanyScraper:
 
         requested_ordered = [
             spec
-            for spec in _company_section_specs(COMPANY_SECTIONS)
+            for spec in _company_section_specs(COMPANY_SECTIONS, max_scrolls)
             if spec.name in requested
         ]
         total = len(requested_ordered)
@@ -93,6 +94,8 @@ class CompanyScraper:
                         sections[section_name] = extracted.text
                         if extracted.references:
                             references[section_name] = extracted.references
+                        if extracted.error:
+                            section_errors[section_name] = extracted.error
                     elif extracted.text == RATE_LIMITED_SECTION_TEXT:
                         section_errors[section_name] = rate_limited_section_error()
                         rate_limited = True
@@ -143,11 +146,14 @@ class CompanyScraper:
         self,
         company_name: str,
         keywords: str | None = None,
+        max_scrolls: int | None = None,
     ) -> dict[str, Any]:
         """List employees at a company from the /people/ page.
 
         Returns:
-            {url, sections: {employees: text}, references: {employees: [...]}}
+            {url, sections: {employees: text}, references: {employees: [...]}},
+            plus section_errors: {employees: ...} when the list was cut off
+            before its end (kept beside the text) or could not be read.
         """
         company_name = normalize_company_identifier(company_name)
         url = company_page_url(company_name, "/people/")
@@ -156,7 +162,7 @@ class CompanyScraper:
         extracted = await self._capture.capture(
             url,
             "employees",
-            CapturePlan(CaptureMode.COMPANY_PEOPLE),
+            CapturePlan(CaptureMode.COMPANY_PEOPLE, max_scrolls),
         )
 
         sections: dict[str, str] = {}
@@ -166,6 +172,9 @@ class CompanyScraper:
             sections["employees"] = extracted.text
             if extracted.references:
                 references["employees"] = extracted.references
+            # Text with an error is a list cut off before its end: keep both.
+            if extracted.error:
+                section_errors["employees"] = extracted.error
         elif extracted.text == RATE_LIMITED_SECTION_TEXT:
             section_errors["employees"] = rate_limited_section_error()
         elif extracted.error:

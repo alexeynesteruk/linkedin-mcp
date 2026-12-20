@@ -82,8 +82,11 @@ def _lost_browser_message(
 
 
 #: Tools that never touch the browser and so skip both serialization layers.
-#: ``tools/meta.py`` registers exactly these.
-LOCK_FREE_TOOL_NAMES: frozenset[str] = frozenset({"linkedin_health", "linkedin_ping"})
+#: ``tools/meta.py`` registers the health and ping names. ``get_session_status``
+#: reads the same local state and must answer while a scrape holds the browser.
+LOCK_FREE_TOOL_NAMES: frozenset[str] = frozenset(
+    {"linkedin_health", "linkedin_ping", "get_session_status"}
+)
 
 
 class SequentialToolExecutionMiddleware(Middleware):
@@ -205,8 +208,14 @@ class SequentialToolExecutionMiddleware(Middleware):
             # close it out from under this call. Inside the try so the finally
             # always balances it, including if the call is cancelled.
             note_call_started()
+            # Evidence is per call: the throttled requests of the call before
+            # this one would otherwise be offered as the diagnosis of a
+            # failure they had nothing to do with.
+            from linkedin_mcp_server.core.throttle import browser_call_record
+
             try:
-                result = await call_next(context)
+                with browser_call_record():
+                    result = await call_next(context)
             except Exception as exc:
                 # A browser that died under this call would fail every call after
                 # it, so it is closed here, before the lease is released. Never

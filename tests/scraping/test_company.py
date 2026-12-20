@@ -229,7 +229,7 @@ class TestScrapeCompany:
             CaptureMode.STANDARD,
             CaptureMode.STANDARD,
             CaptureMode.STANDARD,
-            CaptureMode.ACTIVITY,
+            CaptureMode.ACTIVITY | CaptureMode.POST_PERMALINKS,
             CaptureMode.STANDARD,
             CaptureMode.STANDARD,
         ]
@@ -693,6 +693,38 @@ class TestGetCompanyEmployees:
 
         mock_extract.assert_not_awaited()
         mock_page.goto.assert_not_awaited()
+
+    async def test_max_scrolls_reaches_the_people_capture_plan(self, mock_page):
+        scraper = _scraper(mock_page)
+        with patch.object(
+            scraper._capture,
+            "capture",
+            new_callable=AsyncMock,
+            return_value=extracted("employees"),
+        ) as mock_extract:
+            await scraper.get_company_employees("testcorp", max_scrolls=8)
+
+        assert mock_extract.await_args is not None
+        assert mock_extract.await_args.args[2] == CapturePlan(
+            CaptureMode.COMPANY_PEOPLE, max_scrolls=8
+        )
+
+    async def test_an_incomplete_list_keeps_the_text_beside_the_error(self, mock_page):
+        scraper = _scraper(mock_page)
+        incomplete = {
+            "error_type": "list_incomplete",
+            "error_message": "stopped before the end",
+        }
+        with patch.object(
+            scraper._capture,
+            "capture",
+            new_callable=AsyncMock,
+            return_value=extracted("partial employees", error=incomplete),
+        ):
+            result = await scraper.get_company_employees("testcorp")
+
+        assert result["sections"] == {"employees": "partial employees"}
+        assert result["section_errors"] == {"employees": incomplete}
 
 
 class TestSearchCompanies:

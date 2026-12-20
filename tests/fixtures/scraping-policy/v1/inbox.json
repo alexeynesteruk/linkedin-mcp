@@ -102,6 +102,20 @@
       "section": "conversation"
     },
     {
+      "call": "get_inbox",
+      "kind": "evaluate",
+      "operation": "inbox_list_state",
+      "program_digest": "e53790d148d6",
+      "section": "conversation"
+    },
+    {
+      "call": "get_inbox",
+      "kind": "evaluate",
+      "operation": "inbox_list_state",
+      "program_digest": "e53790d148d6",
+      "section": "conversation"
+    },
+    {
       "arg": {
         "selectors": [
           "main"
@@ -188,6 +202,13 @@
       "selector": "main li label[aria-label]",
       "state": "attached",
       "timeout_ms": 10000
+    },
+    {
+      "call": "get_inbox",
+      "kind": "evaluate",
+      "operation": "page_time_zone",
+      "program_digest": "93a5dcfa5344",
+      "section": "conversation"
     }
   ],
   "result": {
@@ -202,6 +223,10 @@
     ],
     "sections": {
       "inbox": "Conversation content"
+    },
+    "time_zone": {
+      "id": "Europe/Berlin",
+      "utc_offset": "+01:00"
     },
     "url": "https://www.linkedin.com/messaging/"
   },

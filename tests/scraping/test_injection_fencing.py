@@ -335,6 +335,7 @@ class TestEveryReaderFencesOnce:
             first_index_gap=None,
             start_thread_id=None,
             rows_available=True,
+            list_incomplete=False,
         )
         with (
             patch.object(reader, "_wait_for_main_text", new_callable=AsyncMock),

@@ -103,7 +103,7 @@ def register_person_tools(
             ctx: FastMCP context for progress reporting
             sections: Comma-separated list of extra sections to scrape.
                 The main profile page is always included.
-                Available sections: experience, education, interests, honors, languages, certifications, skills, projects, contact_info, posts, comments
+                Available sections: experience, education, interests, honors, volunteering, languages, certifications, skills, projects, contact_info, posts, comments
                 Examples: "experience,education", "contact_info", "skills,projects", "honors,languages", "posts", "comments"
                 Default (None) scrapes only the main profile page.
             max_scrolls: Maximum pagination attempts per section to load more content.
@@ -114,6 +114,9 @@ def register_person_tools(
                 posts. Increase when a profile has many items in a section
                 (e.g., 30+ certifications, max_scrolls=20). To avoid slowing down
                 other sections, request heavy sections in a separate call.
+                section_errors.main_profile.error_type "page_incomplete" means the
+                main page was still loading when the read stopped; the text was
+                kept and calling again may return more.
 
         Returns:
             Dict with url, sections (name -> raw text), and optional references and section_errors.
@@ -170,6 +173,7 @@ def register_person_tools(
         network: StrList | None = None,
         current_company: str | None = None,
         geo_urn: StrList | None = None,
+        connection_of: str | None = None,
         max_pages: Annotated[int, Field(ge=1, le=10)] = 1,
     ) -> dict[str, Any]:
         """
@@ -198,6 +202,15 @@ def register_person_tools(
                 LinkedIn's own Locations facet applies. Find an id by applying
                 that filter on linkedin.com and copying geoUrn from the URL. A
                 single id or a comma-separated string is also accepted.
+            connection_of: Optional profile id (e.g. "ACoAAB...") limiting
+                results to that member's connections. Combine with
+                network=["F"] to list the mutual connections you share with
+                them; keywords may be "". Take the id from get_person_profile's
+                "profile_urn"; a vanity name is refused, because LinkedIn
+                ignores it and returns unfiltered results. LinkedIn also
+                drops the filter, without saying so, when the member is
+                3rd-degree or beyond (you share no connections): the result
+                is then your unfiltered network, not an empty list.
             max_pages: Result pages to load, about 10 people each (1-10,
                 default 1). Stops early once a page adds no new profiles.
 
@@ -221,6 +234,7 @@ def register_person_tools(
                     network=network,
                     current_company=current_company,
                     geo_urn=geo_urn,
+                    connection_of=connection_of,
                 )
             except FilterValidationError as e:
                 raise ToolError(str(e)) from e
@@ -228,12 +242,13 @@ def register_person_tools(
             extractor = await get_ready_extractor(ctx, tool_name="search_people")
             logger.info(
                 "Searching people: keywords='%s', location='%s', network=%s, "
-                "current_company='%s', geo_urn=%s, max_pages=%d",
+                "current_company='%s', geo_urn=%s, connection_of='%s', max_pages=%d",
                 keywords,
                 location,
                 network,
                 current_company,
                 geo_urn,
+                connection_of,
                 max_pages,
             )
 
@@ -248,6 +263,7 @@ def register_person_tools(
                     network=network,
                     current_company=current_company,
                     geo_urn=geo_urn,
+                    connection_of=connection_of,
                     max_pages=max_pages,
                     tool_timeout=tool_timeout,
                 )
@@ -442,7 +458,7 @@ def register_person_tools(
             ctx: FastMCP context for progress reporting
             sections: Comma-separated list of extra sections to scrape.
                 The main profile page is always included.
-                Available sections: experience, education, interests, honors, languages, certifications, skills, projects, contact_info, posts, comments
+                Available sections: experience, education, interests, honors, volunteering, languages, certifications, skills, projects, contact_info, posts, comments
                 Examples: "experience,education", "contact_info", "skills,projects"
                 Default (None) scrapes only the main profile page.
             max_scrolls: Maximum pagination attempts per section (same as get_person_profile).

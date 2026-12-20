@@ -38,6 +38,7 @@ from linkedin_mcp_server.daemon_auth import (
     OwnerAuthSignalMiddleware,
 )
 from linkedin_mcp_server.error_handler import raise_tool_error
+from linkedin_mcp_server.session_status import session_status
 from linkedin_mcp_server.scrape_guards import EmptyScrapeMiddleware
 from linkedin_mcp_server.sequential_tool_middleware import (
     SequentialToolExecutionMiddleware,
@@ -358,6 +359,25 @@ def create_mcp_server(
                 }
             except Exception as e:
                 raise_tool_error(e, "close_session")  # NoReturn
+
+        @mcp.tool(
+            timeout=tool_timeout,
+            title="Get Session Status",
+            annotations={"readOnlyHint": True, "openWorldHint": False},
+            tags={"session"},
+        )
+        async def get_session_status() -> dict[str, Any]:
+            """Report local saved-session and serving-process state.
+
+            Reads local observations without opening a browser, starting setup or
+            login, or contacting LinkedIn. Stored files do not prove current
+            authentication. It answers during browser work without refreshing
+            the browser idle timer, and it names no filesystem paths.
+            """
+            try:
+                return session_status()
+            except Exception as e:
+                raise_tool_error(e, "get_session_status")  # NoReturn
 
         # Health and ping never drive Chromium, but they sit inside the gate
         # for the same reason close_session does: a proxy already forwards the

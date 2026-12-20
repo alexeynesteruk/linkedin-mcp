@@ -12,6 +12,14 @@
       "get_page_text"
     ],
     "methods": {
+      "archive_conversation": {
+        "coroutine": true,
+        "signature": "(self, thread_id: 'str') -> 'dict[str, Any]'"
+      },
+      "archive_job": {
+        "coroutine": true,
+        "signature": "(self, job_id: 'str', stage: 'JobsTrackerStage' = 'applied') -> 'dict[str, Any]'"
+      },
       "click_button_by_text": {
         "coroutine": true,
         "signature": "(self, text: 'str', *, scope: 'str' = 'main', timeout: 'int' = 5000) -> 'bool'"
@@ -20,9 +28,13 @@
         "coroutine": true,
         "signature": "(self, username: 'str', *, note: 'str | None' = None) -> 'dict[str, Any]'"
       },
+      "dismiss_job": {
+        "coroutine": true,
+        "signature": "(self, job_id: 'str') -> 'dict[str, Any]'"
+      },
       "extract_feed": {
         "coroutine": true,
-        "signature": "(self, num_posts: 'int' = 10) -> 'ExtractedSection'"
+        "signature": "(self, num_posts: 'int' = 10, max_scrolls: 'int | None' = None) -> 'ExtractedSection'"
       },
       "extract_page": {
         "coroutine": true,
@@ -30,15 +42,23 @@
       },
       "get_company_employees": {
         "coroutine": true,
-        "signature": "(self, company_name: 'str', keywords: 'str | None' = None) -> 'dict[str, Any]'"
+        "signature": "(self, company_name: 'str', keywords: 'str | None' = None, max_scrolls: 'int | None' = None) -> 'dict[str, Any]'"
       },
       "get_conversation": {
         "coroutine": true,
         "signature": "(self, linkedin_username: 'str | None' = None, thread_id: 'str | None' = None, index: 'int' = 0) -> 'dict[str, Any]'"
       },
+      "get_easy_apply_form": {
+        "coroutine": true,
+        "signature": "(self, job_id: 'str') -> 'dict[str, Any]'"
+      },
       "get_inbox": {
         "coroutine": true,
         "signature": "(self, limit: 'int' = 20, inbox_filter: 'str' = 'none') -> 'dict[str, Any]'"
+      },
+      "get_job_apply_url": {
+        "coroutine": true,
+        "signature": "(self, job_id: 'str') -> 'dict[str, Any]'"
       },
       "get_my_analytics": {
         "coroutine": true,
@@ -62,15 +82,23 @@
       },
       "get_saved_jobs": {
         "coroutine": true,
-        "signature": "(self, max_pages: 'int' = 3) -> 'dict[str, Any]'"
+        "signature": "(self, max_pages: 'int' = 3, stage: 'JobsTrackerStage' = 'saved') -> 'dict[str, Any]'"
       },
       "get_sidebar_profiles": {
         "coroutine": true,
         "signature": "(self, username: 'str') -> 'dict[str, Any]'"
       },
+      "reply_to_conversation": {
+        "coroutine": true,
+        "signature": "(self, thread_id: 'str', message: 'str', *, confirm_send: 'bool') -> 'dict[str, Any]'"
+      },
+      "save_job": {
+        "coroutine": true,
+        "signature": "(self, job_id: 'str') -> 'dict[str, Any]'"
+      },
       "scrape_company": {
         "coroutine": true,
-        "signature": "(self, company_name: 'str', requested: 'set[str]', callbacks: 'ProgressCallback | None' = None) -> 'dict[str, Any]'"
+        "signature": "(self, company_name: 'str', requested: 'set[str]', callbacks: 'ProgressCallback | None' = None, max_scrolls: 'int | None' = None) -> 'dict[str, Any]'"
       },
       "scrape_job": {
         "coroutine": true,
@@ -90,19 +118,27 @@
       },
       "search_jobs": {
         "coroutine": true,
-        "signature": "(self, keywords: 'str', location: 'str | None' = None, max_pages: 'int' = 3, date_posted: 'str | None' = None, job_type: 'str | None' = None, experience_level: 'str | None' = None, work_type: 'str | None' = None, easy_apply: 'bool' = False, sort_by: 'str | None' = None, tool_timeout: 'float' = 180.0) -> 'dict[str, Any]'"
+        "signature": "(self, keywords: 'str', location: 'str | None' = None, max_pages: 'int' = 3, date_posted: 'str | None' = None, job_type: 'str | None' = None, experience_level: 'str | None' = None, work_type: 'str | None' = None, easy_apply: 'bool' = False, sort_by: 'str | None' = None, tool_timeout: 'float' = 180.0, start: 'int' = 0, dismiss_ids: 'list[str] | None' = None) -> 'dict[str, Any]'"
       },
       "search_people": {
         "coroutine": true,
-        "signature": "(self, keywords: 'str', location: 'str | None' = None, network: 'list[str] | None' = None, current_company: 'str | None' = None, geo_urn: 'list[str] | None' = None, max_pages: 'int' = 1, tool_timeout: 'float' = 180.0) -> 'dict[str, Any]'"
+        "signature": "(self, keywords: 'str', location: 'str | None' = None, network: 'list[str] | None' = None, current_company: 'str | None' = None, geo_urn: 'list[str] | None' = None, connection_of: 'str | None' = None, max_pages: 'int' = 1, tool_timeout: 'float' = 180.0) -> 'dict[str, Any]'"
       },
       "search_posts": {
         "coroutine": true,
-        "signature": "(self, keywords: 'str', date_posted: 'str | None' = None, max_pages: 'int' = 3) -> 'dict[str, Any]'"
+        "signature": "(self, keywords: 'str', date_posted: 'str | None' = None, max_pages: 'int' = 3, content_type: 'str | None' = None, sort_by: 'str | None' = None) -> 'dict[str, Any]'"
       },
       "send_message": {
         "coroutine": true,
         "signature": "(self, linkedin_username: 'str', message: 'str', *, confirm_send: 'bool', profile_urn: 'str | None' = None, thread_id: 'str | None' = None) -> 'dict[str, Any]'"
+      },
+      "submit_easy_apply": {
+        "coroutine": true,
+        "signature": "(self, job_id: 'str', answers: 'Mapping[str, EasyApplyAnswer] | None' = None, follow_company: 'bool' = False, confirm_submit: 'bool' = False) -> 'dict[str, Any]'"
+      },
+      "unsave_job": {
+        "coroutine": true,
+        "signature": "(self, job_id: 'str') -> 'dict[str, Any]'"
       },
       "withdraw_invitation": {
         "coroutine": true,
@@ -110,18 +146,25 @@
       }
     },
     "tool_methods": [
+      "archive_conversation",
+      "archive_job",
       "connect_with_person",
+      "dismiss_job",
       "extract_feed",
       "extract_page",
       "get_company_employees",
       "get_conversation",
+      "get_easy_apply_form",
       "get_inbox",
+      "get_job_apply_url",
       "get_my_analytics",
       "get_my_profile",
       "get_pending_invitations",
       "get_post_comments",
       "get_saved_jobs",
       "get_sidebar_profiles",
+      "reply_to_conversation",
+      "save_job",
       "scrape_company",
       "scrape_job",
       "scrape_person",
@@ -131,9 +174,59 @@
       "search_people",
       "search_posts",
       "send_message",
+      "submit_easy_apply",
+      "unsave_job",
       "withdraw_invitation"
     ],
     "tool_schemas": {
+      "archive_conversation": {
+        "input": {
+          "additionalProperties": false,
+          "properties": {
+            "thread_id": {
+              "description": "LinkedIn messaging thread ID, as get_inbox,\nsearch_conversations or get_conversation return it",
+              "type": "string"
+            }
+          },
+          "required": [
+            "thread_id"
+          ],
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "archive_job": {
+        "input": {
+          "additionalProperties": false,
+          "properties": {
+            "job_id": {
+              "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")",
+              "type": "string"
+            },
+            "stage": {
+              "default": "applied",
+              "description": "Tracker tab the job is in now: applied (default), saved or\nin_progress.",
+              "enum": [
+                "saved",
+                "in_progress",
+                "applied"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "job_id"
+          ],
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
       "close_session": {
         "input": {
           "additionalProperties": false,
@@ -176,6 +269,25 @@
           "type": "object"
         }
       },
+      "dismiss_job": {
+        "input": {
+          "additionalProperties": false,
+          "properties": {
+            "job_id": {
+              "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")",
+              "type": "string"
+            }
+          },
+          "required": [
+            "job_id"
+          ],
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
       "get_company_employees": {
         "input": {
           "additionalProperties": false,
@@ -195,6 +307,20 @@
               ],
               "default": null,
               "description": "Optional filter by name, job title, or skill (e.g., \"engineer\", \"sales\")"
+            },
+            "max_scrolls": {
+              "anyOf": [
+                {
+                  "maximum": 20,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Maximum people-list pager clicks, and scroll-to-bottom\niterations, to load more of the employee list (1-20). Default\n(None) uses 5. Each click can take a few seconds, so the cap\nkeeps the call inside its timeout. When the cap ends the read\nfirst, section_errors[\"employees\"] says the list is incomplete."
             }
           },
           "required": [
@@ -247,6 +373,20 @@
             "company_name": {
               "description": "LinkedIn company name (e.g., \"docker\", \"anthropic\", \"microsoft\"). A full company URL is accepted too and is reduced to the slug.",
               "type": "string"
+            },
+            "max_scrolls": {
+              "anyOf": [
+                {
+                  "maximum": 50,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Maximum scroll-to-bottom iterations per section to load\nmore content. Applies to every section in this call. Default\n(None) uses 10 for posts and 5 for the about and jobs pages.\nIncrease to read further back in the posts feed."
             },
             "sections": {
               "anyOf": [
@@ -313,10 +453,43 @@
           "type": "object"
         }
       },
+      "get_easy_apply_form": {
+        "input": {
+          "additionalProperties": false,
+          "properties": {
+            "job_id": {
+              "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")",
+              "type": "string"
+            }
+          },
+          "required": [
+            "job_id"
+          ],
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
       "get_feed": {
         "input": {
           "additionalProperties": false,
           "properties": {
+            "max_scrolls": {
+              "anyOf": [
+                {
+                  "maximum": 12,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Maximum feed scrolls before returning what has loaded\n(1-12). Default (None) uses 12. Each scroll can wait up to\n~12 s for a new batch, so a lower value returns sooner with\nfewer posts."
+            },
             "num_posts": {
               "default": 10,
               "description": "Number of posts to fetch (1-50, default 10).\n       Posts are loaded in batches of ~5 as the page scrolls,\n       so the actual count may slightly exceed the target.",
@@ -357,6 +530,25 @@
               "type": "integer"
             }
           },
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "get_job_apply_url": {
+        "input": {
+          "additionalProperties": false,
+          "properties": {
+            "job_id": {
+              "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")",
+              "type": "string"
+            }
+          },
+          "required": [
+            "job_id"
+          ],
           "type": "object"
         },
         "output": {
@@ -483,7 +675,7 @@
                 }
               ],
               "default": null,
-              "description": "Comma-separated list of extra sections to scrape.\nThe main profile page is always included.\nAvailable sections: experience, education, interests, honors, languages, certifications, skills, projects, contact_info, posts, comments\nExamples: \"experience,education\", \"contact_info\", \"skills,projects\"\nDefault (None) scrapes only the main profile page."
+              "description": "Comma-separated list of extra sections to scrape.\nThe main profile page is always included.\nAvailable sections: experience, education, interests, honors, volunteering, languages, certifications, skills, projects, contact_info, posts, comments\nExamples: \"experience,education\", \"contact_info\", \"skills,projects\"\nDefault (None) scrapes only the main profile page."
             }
           },
           "type": "object"
@@ -541,7 +733,7 @@
                 }
               ],
               "default": null,
-              "description": "Maximum pagination attempts per section to load more content.\nOn detail sections (experience, certifications, skills, etc.) this\nis the max number of \"Show more\" button clicks. On activity/posts/comments\nit is the max scroll-to-bottom iterations. Applies to all sections\nin this call. Default (None) uses 5 for detail sections and 10 for\nposts. Increase when a profile has many items in a section\n(e.g., 30+ certifications, max_scrolls=20). To avoid slowing down\nother sections, request heavy sections in a separate call."
+              "description": "Maximum pagination attempts per section to load more content.\nOn detail sections (experience, certifications, skills, etc.) this\nis the max number of \"Show more\" button clicks. On activity/posts/comments\nit is the max scroll-to-bottom iterations. Applies to all sections\nin this call. Default (None) uses 5 for detail sections and 10 for\nposts. Increase when a profile has many items in a section\n(e.g., 30+ certifications, max_scrolls=20). To avoid slowing down\nother sections, request heavy sections in a separate call.\nsection_errors.main_profile.error_type \"page_incomplete\" means the\nmain page was still loading when the read stopped; the text was\nkept and calling again may return more."
             },
             "sections": {
               "anyOf": [
@@ -553,7 +745,7 @@
                 }
               ],
               "default": null,
-              "description": "Comma-separated list of extra sections to scrape.\nThe main profile page is always included.\nAvailable sections: experience, education, interests, honors, languages, certifications, skills, projects, contact_info, posts, comments\nExamples: \"experience,education\", \"contact_info\", \"skills,projects\", \"honors,languages\", \"posts\", \"comments\"\nDefault (None) scrapes only the main profile page."
+              "description": "Comma-separated list of extra sections to scrape.\nThe main profile page is always included.\nAvailable sections: experience, education, interests, honors, volunteering, languages, certifications, skills, projects, contact_info, posts, comments\nExamples: \"experience,education\", \"contact_info\", \"skills,projects\", \"honors,languages\", \"posts\", \"comments\"\nDefault (None) scrapes only the main profile page."
             }
           },
           "required": [
@@ -605,7 +797,7 @@
           "properties": {
             "max_pages": {
               "default": 3,
-              "description": "Maximum number of saved-jobs pages to load (1-10, default 3)",
+              "description": "Maximum number of tracker pages to load (1-10, default 3)",
               "maximum": 10,
               "minimum": 1,
               "type": "integer"
@@ -631,8 +823,30 @@
               ],
               "default": null,
               "description": "File to write the result to when output_mode is \"file\"\nor \"both\". Relative paths resolve under\n~/.linkedin-mcp/exports; absolute paths must stay inside that\ndirectory (\"~\" is expanded first). Parent folders are created.\nAn existing file is never overwritten. A .json name receives\nthe full result; any other name receives url, sections and\njob ids as text."
+            },
+            "stage": {
+              "default": "saved",
+              "description": "Tracker tab: saved (default), in_progress, applied or archived.",
+              "enum": [
+                "saved",
+                "in_progress",
+                "applied",
+                "archived"
+              ],
+              "type": "string"
             }
           },
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "get_session_status": {
+        "input": {
+          "additionalProperties": false,
+          "properties": {},
           "type": "object"
         },
         "output": {
@@ -674,6 +888,54 @@
         "input": {
           "additionalProperties": false,
           "properties": {},
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "reply_to_conversation": {
+        "input": {
+          "additionalProperties": false,
+          "properties": {
+            "confirm_send": {
+              "description": "Must be True to send. False is a dry run",
+              "type": "boolean"
+            },
+            "message": {
+              "description": "Message text, read as send_message reads it",
+              "type": "string"
+            },
+            "thread_id": {
+              "description": "LinkedIn messaging thread ID, or a /messaging/thread/<id>/\nreference as another tool returned it",
+              "type": "string"
+            }
+          },
+          "required": [
+            "thread_id",
+            "message",
+            "confirm_send"
+          ],
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "save_job": {
+        "input": {
+          "additionalProperties": false,
+          "properties": {
+            "job_id": {
+              "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")",
+              "type": "string"
+            }
+          },
+          "required": [
+            "job_id"
+          ],
           "type": "object"
         },
         "output": {
@@ -741,6 +1003,21 @@
               ],
               "default": null,
               "description": "Filter by posting date (past_hour, past_24_hours, past_week, past_month)"
+            },
+            "dismiss_ids": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Job ids to dismiss from LinkedIn job search wherever\nthis search meets them. IRREVERSIBLE. At most 10 per call."
             },
             "easy_apply": {
               "default": false,
@@ -828,6 +1105,12 @@
               "default": null,
               "description": "Sort results (date, relevance)"
             },
+            "start": {
+              "default": 0,
+              "description": "Result offset to begin at (default 0). Pass a previous\ncall's pagination.next_offset, with the same search\narguments, to continue where it stopped.",
+              "minimum": 0,
+              "type": "integer"
+            },
             "work_type": {
               "anyOf": [
                 {
@@ -855,6 +1138,18 @@
         "input": {
           "additionalProperties": false,
           "properties": {
+            "connection_of": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional profile id (e.g. \"ACoAAB...\") limiting\nresults to that member's connections. Combine with\nnetwork=[\"F\"] to list the mutual connections you share with\nthem; keywords may be \"\". Take the id from get_person_profile's\n\"profile_urn\"; a vanity name is refused, because LinkedIn\nignores it and returns unfiltered results. LinkedIn also\ndrops the filter, without saying so, when the member is\n3rd-degree or beyond (you share no connections): the result\nis then your unfiltered network, not an empty list."
+            },
             "current_company": {
               "anyOf": [
                 {
@@ -935,6 +1230,18 @@
         "input": {
           "additionalProperties": false,
           "properties": {
+            "content_type": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional \"Content type\" filter. One of \"videos\",\n\"images\", \"job_posts\", \"live_videos\", \"documents\". Omit for\nevery content type."
+            },
             "date_posted": {
               "anyOf": [
                 {
@@ -957,6 +1264,18 @@
               "maximum": 10,
               "minimum": 1,
               "type": "integer"
+            },
+            "sort_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional sort. \"date\" for Latest, \"relevance\" for Top\nmatch. Omit to keep LinkedIn's default ordering. An explicit\nsort dropped or changed in the settled URL is reported as\nsection_errors.search_results.error_type \"filters_dropped\"."
             }
           },
           "required": [
@@ -1014,6 +1333,82 @@
             "linkedin_username",
             "message",
             "confirm_send"
+          ],
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "submit_easy_apply": {
+        "input": {
+          "additionalProperties": false,
+          "properties": {
+            "answers": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    ]
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Field label to answer"
+            },
+            "confirm_submit": {
+              "default": false,
+              "description": "Send the application. Submitting cannot be undone",
+              "type": "boolean"
+            },
+            "follow_company": {
+              "default": false,
+              "description": "Leave the follow-the-company checkbox checked",
+              "type": "boolean"
+            },
+            "job_id": {
+              "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")",
+              "type": "string"
+            }
+          },
+          "required": [
+            "job_id"
+          ],
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "unsave_job": {
+        "input": {
+          "additionalProperties": false,
+          "properties": {
+            "job_id": {
+              "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")",
+              "type": "string"
+            }
+          },
+          "required": [
+            "job_id"
           ],
           "type": "object"
         },

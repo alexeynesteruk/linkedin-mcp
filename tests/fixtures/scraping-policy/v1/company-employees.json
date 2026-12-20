@@ -85,8 +85,27 @@
       "actual_scrolls": 2,
       "call": "get_company_employees",
       "kind": "boundary.scroll_body",
+      "max_scrolls": 1,
+      "pause_time": 0.5
+    },
+    {
+      "call": "get_company_employees",
+      "kind": "evaluate",
+      "operation": "people_list_pager",
+      "program_digest": "0eb5642363fb"
+    },
+    {
+      "actual_scrolls": 2,
+      "call": "get_company_employees",
+      "kind": "boundary.scroll_body",
       "max_scrolls": 5,
       "pause_time": 0.5
+    },
+    {
+      "call": "get_company_employees",
+      "kind": "evaluate",
+      "operation": "people_list_pager",
+      "program_digest": "0eb5642363fb"
     },
     {
       "arg": {

@@ -1,0 +1,118 @@
+{
+  "call": {
+    "arguments": {
+      "confirm_send": false,
+      "message": "New text",
+      "thread_id": "2-policy-reply=="
+    },
+    "method": "reply_to_conversation"
+  },
+  "events": [
+    {
+      "call": "reply_to_conversation",
+      "callback_id": "callback-1",
+      "event": "framenavigated",
+      "kind": "listener.add",
+      "section": "message"
+    },
+    {
+      "call": "reply_to_conversation",
+      "extra": {
+        "target_url": "https://www.linkedin.com/messaging/thread/2-policy-reply==/",
+        "wait_until": "domcontentloaded"
+      },
+      "kind": "boundary.trace",
+      "label": "extractor-before-goto",
+      "section": "message"
+    },
+    {
+      "call": "reply_to_conversation",
+      "kind": "navigate",
+      "landed_url": "https://www.linkedin.com/messaging/thread/2-policy-reply==/",
+      "requested_url": "https://www.linkedin.com/messaging/thread/2-policy-reply==/",
+      "section": "message",
+      "timeout_ms": 30000,
+      "wait_until": "domcontentloaded"
+    },
+    {
+      "call": "reply_to_conversation",
+      "description": "goto https://www.linkedin.com/messaging/thread/2-policy-reply==/",
+      "kind": "boundary.stabilize",
+      "result": null,
+      "section": "message"
+    },
+    {
+      "call": "reply_to_conversation",
+      "extra": {
+        "target_url": "https://www.linkedin.com/messaging/thread/2-policy-reply==/",
+        "wait_until": "domcontentloaded"
+      },
+      "kind": "boundary.trace",
+      "label": "extractor-after-goto",
+      "section": "message"
+    },
+    {
+      "call": "reply_to_conversation",
+      "kind": "boundary.auth_quick",
+      "result": null,
+      "section": "message"
+    },
+    {
+      "call": "reply_to_conversation",
+      "callback_id": "callback-1",
+      "event": "framenavigated",
+      "kind": "listener.remove",
+      "section": "message"
+    },
+    {
+      "call": "reply_to_conversation",
+      "kind": "boundary.rate_limit",
+      "section": "message"
+    },
+    {
+      "call": "reply_to_conversation",
+      "kind": "boundary.rate_limit",
+      "section": "message"
+    },
+    {
+      "call": "reply_to_conversation",
+      "kind": "wait_for_selector",
+      "operation": "main",
+      "section": "message",
+      "selector": "main",
+      "state": "visible",
+      "timeout_ms": 30000
+    },
+    {
+      "arg": {
+        "threadPath": "/messaging/thread/2-policy-reply==/"
+      },
+      "call": "reply_to_conversation",
+      "kind": "wait_for_function",
+      "operation": "message_composer_ready",
+      "program_digest": "50f35aff9e50",
+      "section": "message",
+      "timeout_ms": 30000
+    },
+    {
+      "arg": {
+        "threadPath": "/messaging/thread/2-policy-reply==/"
+      },
+      "call": "reply_to_conversation",
+      "kind": "evaluate",
+      "operation": "message_composer_state",
+      "program_digest": "2638de016414",
+      "section": "message"
+    }
+  ],
+  "result": {
+    "message": "Set confirm_send=true to send the message.",
+    "recipient_selected": true,
+    "retry_safe": true,
+    "sent": false,
+    "status": "confirmation_required",
+    "url": "https://www.linkedin.com/messaging/thread/2-policy-reply==/"
+  },
+  "scenario": "reply_to_conversation__dry_run",
+  "schema_version": 1
+}

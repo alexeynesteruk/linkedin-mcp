@@ -190,7 +190,9 @@ class TestFeed:
     async def test_a_loss_is_not_a_feed_section_error(self, quiet_page):
         scraper = FeedScraper(*_parts(quiet_page))
 
-        async def once(num_posts: int) -> ExtractedSection:
+        async def once(
+            num_posts: int, max_scrolls: int | None = None
+        ) -> ExtractedSection:
             raise TargetClosedError()
 
         with patch.object(scraper, "_extract_feed_once", once):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from patchright.async_api import Page
@@ -21,6 +22,7 @@ from linkedin_mcp_server.scraping.conversations import ConversationReader
 from linkedin_mcp_server.scraping.feed import FeedScraper
 from linkedin_mcp_server.scraping.invitations import InvitationKind, InvitationReader
 from linkedin_mcp_server.scraping.job_pages import JobPageReader
+from linkedin_mcp_server.scraping.job_policy import EasyApplyAnswer, JobsTrackerStage
 from linkedin_mcp_server.scraping.jobs import JobScraper
 from linkedin_mcp_server.scraping.message_sender import MessageSender
 from linkedin_mcp_server.scraping.navigation import PageNavigator
@@ -67,7 +69,7 @@ class LinkedInExtractor:
         )
         job_pages = JobPageReader(session, navigator, content)
         self._jobs = JobScraper(navigator, capture, job_pages)
-        self._posts = PostSearch(capture)
+        self._posts = PostSearch(session, capture)
         self._post_comments = PostComments(capture)
         self._conversations = ConversationReader(
             session, navigator, content, profile_page
@@ -87,9 +89,11 @@ class LinkedInExtractor:
             text, scope=scope, timeout=timeout
         )
 
-    async def extract_feed(self, num_posts: int = 10) -> ExtractedSection:
+    async def extract_feed(
+        self, num_posts: int = 10, max_scrolls: int | None = None
+    ) -> ExtractedSection:
         """Scrape the LinkedIn home feed, scrolling until enough posts load."""
-        return await self._feed.extract_feed(num_posts)
+        return await self._feed.extract_feed(num_posts, max_scrolls)
 
     async def get_post_comments(
         self, post_url: str, max_scrolls: int | None = None
@@ -165,17 +169,23 @@ class LinkedInExtractor:
         company_name: str,
         requested: set[str],
         callbacks: ProgressCallback | None = None,
+        max_scrolls: int | None = None,
     ) -> dict[str, Any]:
         """Scrape a company profile with configurable sections."""
-        return await self._company.scrape_company(company_name, requested, callbacks)
+        return await self._company.scrape_company(
+            company_name, requested, callbacks, max_scrolls
+        )
 
     async def get_company_employees(
         self,
         company_name: str,
         keywords: str | None = None,
+        max_scrolls: int | None = None,
     ) -> dict[str, Any]:
         """List employees at a company from the people page."""
-        return await self._company.get_company_employees(company_name, keywords)
+        return await self._company.get_company_employees(
+            company_name, keywords, max_scrolls
+        )
 
     async def scrape_job(self, job_id: str) -> dict[str, Any]:
         """Scrape a single job posting."""
@@ -193,6 +203,8 @@ class LinkedInExtractor:
         easy_apply: bool = False,
         sort_by: str | None = None,
         tool_timeout: float = DEFAULT_TOOL_TIMEOUT_SECONDS,
+        start: int = 0,
+        dismiss_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """Search for jobs with pagination and job ID extraction."""
         return await self._jobs.search_jobs(
@@ -206,11 +218,53 @@ class LinkedInExtractor:
             easy_apply,
             sort_by,
             tool_timeout,
+            start,
+            dismiss_ids,
         )
 
-    async def get_saved_jobs(self, max_pages: int = 3) -> dict[str, Any]:
-        """List the authenticated user's saved job postings."""
-        return await self._jobs.get_saved_jobs(max_pages)
+    async def get_saved_jobs(
+        self, max_pages: int = 3, stage: JobsTrackerStage = "saved"
+    ) -> dict[str, Any]:
+        """List the authenticated user's jobs at one job-tracker stage."""
+        return await self._jobs.get_saved_jobs(max_pages, stage)
+
+    async def get_job_apply_url(self, job_id: str) -> dict[str, Any]:
+        """Read how a job posting takes applications."""
+        return await self._jobs.get_job_apply_url(job_id)
+
+    async def get_easy_apply_form(self, job_id: str) -> dict[str, Any]:
+        """Read a posting's Easy Apply form without answering it."""
+        return await self._jobs.get_easy_apply_form(job_id)
+
+    async def submit_easy_apply(
+        self,
+        job_id: str,
+        answers: Mapping[str, EasyApplyAnswer] | None = None,
+        follow_company: bool = False,
+        confirm_submit: bool = False,
+    ) -> dict[str, Any]:
+        """Answer a posting's Easy Apply form, and send it when asked to."""
+        return await self._jobs.submit_easy_apply(
+            job_id, answers, follow_company, confirm_submit
+        )
+
+    async def save_job(self, job_id: str) -> dict[str, Any]:
+        """Save a job posting."""
+        return await self._jobs.save_job(job_id)
+
+    async def unsave_job(self, job_id: str) -> dict[str, Any]:
+        """Remove a job from saved jobs."""
+        return await self._jobs.unsave_job(job_id)
+
+    async def archive_job(
+        self, job_id: str, stage: JobsTrackerStage = "applied"
+    ) -> dict[str, Any]:
+        """Move a job to the archived tracker tab."""
+        return await self._jobs.archive_job(job_id, stage)
+
+    async def dismiss_job(self, job_id: str) -> dict[str, Any]:
+        """Dismiss a job from later searches."""
+        return await self._jobs.dismiss_job(job_id)
 
     async def search_people(
         self,
@@ -219,6 +273,7 @@ class LinkedInExtractor:
         network: list[str] | None = None,
         current_company: str | None = None,
         geo_urn: list[str] | None = None,
+        connection_of: str | None = None,
         max_pages: int = 1,
         tool_timeout: float = DEFAULT_TOOL_TIMEOUT_SECONDS,
     ) -> dict[str, Any]:
@@ -229,6 +284,7 @@ class LinkedInExtractor:
             network=network,
             current_company=current_company,
             geo_urn=geo_urn,
+            connection_of=connection_of,
             max_pages=max_pages,
             tool_timeout=tool_timeout,
         )
@@ -242,12 +298,16 @@ class LinkedInExtractor:
         keywords: str,
         date_posted: str | None = None,
         max_pages: int = 3,
+        content_type: str | None = None,
+        sort_by: str | None = None,
     ) -> dict[str, Any]:
         """Search LinkedIn posts and extract the results page."""
         return await self._posts.search_posts(
             keywords,
             date_posted=date_posted,
             max_pages=max_pages,
+            content_type=content_type,
+            sort_by=sort_by,
         )
 
     async def get_inbox(
@@ -273,6 +333,10 @@ class LinkedInExtractor:
         """Search messages by keyword."""
         return await self._conversations.search_conversations(keywords, limit)
 
+    async def archive_conversation(self, thread_id: str) -> dict[str, Any]:
+        """Archive one messaging thread by its thread id."""
+        return await self._conversations.archive_conversation(thread_id)
+
     async def send_message(
         self,
         linkedin_username: str,
@@ -288,6 +352,21 @@ class LinkedInExtractor:
             message,
             confirm_send=confirm_send,
             profile_urn=profile_urn,
+            thread_id=thread_id,
+        )
+
+    async def reply_to_conversation(
+        self,
+        thread_id: str,
+        message: str,
+        *,
+        confirm_send: bool,
+    ) -> dict[str, Any]:
+        """Reply inside an existing thread. Same path as ``send_message(thread_id=)``."""
+        return await self._message_sender.send_message(
+            "",
+            message,
+            confirm_send=confirm_send,
             thread_id=thread_id,
         )
 

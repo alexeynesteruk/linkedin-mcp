@@ -257,6 +257,8 @@ async def _generic_capture_scenario(
     recorder = TraceRecorder(name, _COMMON_ALLOWED)
     clock = FakeClock(recorder)
     page = _page(recorder).script("evaluate:root_content", _root("Policy content"))
+    if "/company/" in url and "/people/" in url:
+        page.script("evaluate:people_list_pager", False, False)
     extractor = _extractor(page)
     async with boundaries(recorder, clock):
         with recorder.context("extract_page", "section"):
@@ -302,6 +304,9 @@ async def _person_sections_scenario() -> dict[str, Any]:
         for _ in range(4 if section == "skills" else 1)
     ]
     page.script("evaluate:root_content", *roots)
+    # the main page settles: no lazy component fetch here, so it waits for the
+    # first one until 4 s, then needs one quiet second (1 read + 9 polls)
+    page.script("evaluate:settle_text_length", *([1500] * 10))
     _script_profile_target(page)
     page.declare_locator("main button", "show_more")
     page.declare_derived(
@@ -309,9 +314,9 @@ async def _person_sections_scenario() -> dict[str, Any]:
         "filter:^Show (more|all)\\b/re.IGNORECASE|re.UNICODE",
         "show_more.filtered",
     )
-    # Skills scrolls its list instead of looking for a button, so seven of the
-    # eight detail pages probe it.
-    page.script("show_more.filtered.count", *([0] * 7))
+    # Skills scrolls its list instead of looking for a button, so eight of the
+    # nine detail pages probe it.
+    page.script("show_more.filtered.count", *([0] * 8))
     # Three steps that move nothing end the skills walk.
     page.script("evaluate:scroll_main_region", *([False] * 3))
     extractor = _extractor(page)
@@ -444,6 +449,107 @@ async def _job_search_upgrade_scenario() -> dict[str, Any]:
     )
 
 
+async def _job_search_dismiss_scenario() -> dict[str, Any]:
+    recorder = TraceRecorder("search_jobs__dismiss_in_place", _COMMON_ALLOWED)
+    clock = FakeClock(recorder)
+    page = _page(recorder)
+    page.goto_landings.append("https://www.linkedin.com/jobs/search/?keywords=python")
+    page.script("evaluate:root_content", _root("Python jobs\n3 results", []))
+    page.script("evaluate:job_total_pages", None)
+    page.script("evaluate:job_ids", {"ids": ["101", "102", "103"], "scoped": True})
+    page.script("evaluate:job_promoted_ids", [])
+    page.declare_locator("button[data-mcp-dismiss]", "search_card_dismiss")
+    page.script(
+        "evaluate:job_search_card",
+        {"cards": 3, "matches": 1, "dismiss": 1, "undo": 0},
+        {"cards": 3, "matches": 1, "dismiss": 0, "undo": 1},
+        {"cards": 3, "matches": 1, "dismiss": 0, "undo": 1},
+    )
+    page.script("search_card_dismiss.click", None)
+    extractor = _extractor(page)
+    dismiss_ids = ["102", "103", "999"]
+    arguments = {"keywords": "python", "max_pages": 1, "dismiss_ids": dismiss_ids}
+    async with boundaries(recorder, clock):
+        with recorder.context("search_jobs", "search_results"):
+            result = await extractor.search_jobs(
+                "python", max_pages=1, dismiss_ids=dismiss_ids
+            )
+    page.assert_clean()
+    return recorder.trace({"method": "search_jobs", "arguments": arguments}, result)
+
+
+async def _dismiss_job_scenario() -> dict[str, Any]:
+    recorder = TraceRecorder("dismiss_job__dismissed", _COMMON_ALLOWED | {"title"})
+    clock = FakeClock(recorder)
+    page = _page(recorder)
+    posting = "https://www.linkedin.com/jobs/view/123/"
+    search = (
+        "https://www.linkedin.com/jobs/search/"
+        "?keywords=Applied+AI+Engineer+Acme&geoId=92000000"
+    )
+    page.goto_landings.extend([posting, search, search])
+    page.script("title", "LinkedIn", "(3) Applied AI Engineer | Acme | LinkedIn")
+    page.declare_locator("button[data-mcp-dismiss]", "search_card_dismiss")
+    page.script(
+        "evaluate:job_search_card",
+        {"cards": 25, "matches": 1, "dismiss": 1, "undo": 0},
+        {"cards": 25, "matches": 1, "dismiss": 0, "undo": 1},
+        # The reload lists the other jobs, and only that makes the job's
+        # absence a confirmation.
+        {"cards": 24, "matches": 0, "dismiss": 0, "undo": 0},
+        {"cards": 24, "matches": 0, "dismiss": 0, "undo": 0},
+    )
+    page.script("search_card_dismiss.click", None)
+    extractor = _extractor(page)
+    arguments = {"job_id": "123"}
+    async with boundaries(recorder, clock):
+        with recorder.context("dismiss_job"):
+            result = await extractor.dismiss_job(**arguments)
+    page.assert_clean()
+    return recorder.trace({"method": "dismiss_job", "arguments": arguments}, result)
+
+
+def _save_control(*, save: int = 0, saved: int = 0) -> dict[str, Any]:
+    return {
+        "lang": "en",
+        "readable": True,
+        "bounded": True,
+        "save": save,
+        "saved": saved,
+        "applied": False,
+        "closed": False,
+    }
+
+
+async def _save_job_scenario(*, already_saved: bool) -> dict[str, Any]:
+    outcome = "already_saved" if already_saved else "saved"
+    recorder = TraceRecorder(f"save_job__{outcome}", _COMMON_ALLOWED)
+    clock = FakeClock(recorder)
+    page = _page(recorder)
+    posting = "https://www.linkedin.com/jobs/view/123/"
+    if already_saved:
+        page.goto_landings.append(posting)
+        page.script("evaluate:job_save_control", _save_control(saved=1))
+    else:
+        page.goto_landings.extend([posting, posting])
+        page.declare_locator("main button[data-mcp-save]", "save_control")
+        page.script(
+            "evaluate:job_save_control",
+            _save_control(save=1),
+            _save_control(saved=1),
+            # The reload has to show Saved too, and only that confirms it.
+            _save_control(saved=1),
+        )
+        page.script("save_control.click", None)
+    extractor = _extractor(page)
+    arguments = {"job_id": "123"}
+    async with boundaries(recorder, clock):
+        with recorder.context("save_job"):
+            result = await extractor.save_job(**arguments)
+    page.assert_clean()
+    return recorder.trace({"method": "save_job", "arguments": arguments}, result)
+
+
 async def _saved_jobs_scenario() -> dict[str, Any]:
     name = "get_saved_jobs__redirect_caps_and_upgrade"
     recorder = TraceRecorder(name, _COMMON_ALLOWED)
@@ -494,10 +600,19 @@ async def _saved_jobs_scenario() -> dict[str, Any]:
         _root("Saved jobs page two", second_references),
     )
     page.script("evaluate:saved_job_total_pages", 2)
+    page.declare_locator("main [data-mcp-tracker-pager]", "tracker_pager")
+    page.script("evaluate:job_tracker_pager", {"pages": [1, 2], "marked": True})
+    page.script("tracker_pager.click", None)
+    first_ids = {"ids": [str(100 + index) for index in range(10)], "scoped": False}
+    second_ids = {"ids": [str(110 + index) for index in range(10)], "scoped": False}
     page.script(
         "evaluate:job_ids",
-        {"ids": [str(100 + index) for index in range(10)], "scoped": False},
-        {"ids": [str(110 + index) for index in range(10)], "scoped": False},
+        first_ids,
+        # The pager reads the list before its click and again after it: the
+        # page it served is the one the ids changed on.
+        first_ids,
+        second_ids,
+        second_ids,
     )
     extractor = _extractor(page)
     async with boundaries(recorder, clock):
@@ -509,6 +624,63 @@ async def _saved_jobs_scenario() -> dict[str, Any]:
         {"method": "get_saved_jobs", "arguments": {"max_pages": 2}},
         _complete_mapping_result(result, reference_count=len(references)),
     )
+
+
+async def _unsave_job_scenario() -> dict[str, Any]:
+    recorder = TraceRecorder("unsave_job__removed", _COMMON_ALLOWED)
+    clock = FakeClock(recorder)
+    page = _page(recorder)
+    page.goto_landings.extend(
+        [
+            "https://www.linkedin.com/jobs-tracker/?stage=saved",
+            "https://www.linkedin.com/jobs-tracker/?stage=saved",
+        ]
+    )
+    page.declare_locator("main button[data-mcp-tracker-menu]", "tracker_card_menu")
+    page.declare_locator("[data-mcp-tracker-item]", "tracker_menu_item")
+    page.script(
+        "evaluate:job_tracker_card",
+        {"cards": 3, "listed": True, "menus": 1, "lang": "en"},
+        {"cards": 2, "listed": False, "menus": 0, "lang": "en"},
+        {"cards": 2, "listed": False, "menus": 0, "lang": "en"},
+    )
+    page.script("evaluate:job_tracker_menu_item", {"menus": 1, "items": 1})
+    page.script("tracker_card_menu.click", None)
+    page.script("tracker_menu_item.click", None)
+    extractor = _extractor(page)
+    arguments = {"job_id": "123"}
+    async with boundaries(recorder, clock):
+        with recorder.context("unsave_job"):
+            result = await extractor.unsave_job(**arguments)
+    page.assert_clean()
+    return recorder.trace({"method": "unsave_job", "arguments": arguments}, result)
+
+
+async def _archive_job_scenario() -> dict[str, Any]:
+    recorder = TraceRecorder("archive_job__already_archived", _COMMON_ALLOWED)
+    clock = FakeClock(recorder)
+    page = _page(recorder)
+    page.goto_landings.extend(
+        [
+            "https://www.linkedin.com/jobs-tracker/?stage=applied",
+            "https://www.linkedin.com/jobs-tracker/?stage=archived",
+        ]
+    )
+    page.script(
+        "evaluate:job_tracker_card",
+        {"cards": 4, "listed": False, "menus": 0, "lang": "en"},
+        {"cards": 1, "listed": True, "menus": 1, "lang": "en"},
+    )
+    # A short applied tab with no pager under it: the walk ends there, and
+    # the job is looked for in the archived tab instead.
+    page.script("evaluate:job_tracker_pager", {"pages": [], "marked": False})
+    extractor = _extractor(page)
+    arguments = {"job_id": "123", "stage": "applied"}
+    async with boundaries(recorder, clock):
+        with recorder.context("archive_job"):
+            result = await extractor.archive_job(**arguments)
+    page.assert_clean()
+    return recorder.trace({"method": "archive_job", "arguments": arguments}, result)
 
 
 async def _feed_stale_scenario() -> dict[str, Any]:
@@ -869,6 +1041,101 @@ async def _thread_reply_scenario(outcome: str) -> dict[str, Any]:
     )
 
 
+async def _reply_to_conversation_scenario() -> dict[str, Any]:
+    """The named reply path: same thread navigation as send_message(thread_id)."""
+    recorder = TraceRecorder("reply_to_conversation__dry_run", _COMMON_ALLOWED)
+    clock = FakeClock(recorder)
+    page = _page(recorder)
+    page.goto_landings.append(_THREAD_REPLY_URL)
+    page.script("wait_for_function:message_composer_ready", None)
+    page.script("evaluate:message_composer_state", _VALID_COMPOSER)
+    extractor = _extractor(page)
+    arguments = {
+        "thread_id": _THREAD_REPLY_ID,
+        "message": "New text",
+        "confirm_send": False,
+    }
+    async with boundaries(recorder, clock):
+        with recorder.context("reply_to_conversation", "message"):
+            result = await extractor.reply_to_conversation(
+                _THREAD_REPLY_ID, "New text", confirm_send=False
+            )
+    page.assert_clean()
+    return recorder.trace(
+        {"method": "reply_to_conversation", "arguments": arguments},
+        result,
+    )
+
+
+THREAD_OPTIONS = {
+    "triggers": 1,
+    "name": "Open the options list in your conversation with Ada Lovelace",
+}
+
+
+CONVERSATIONS_RESPONSE_URL = (
+    "https://www.linkedin.com/voyager/api/voyagerMessagingGraphQL/graphql"
+    "?queryId=messengerConversations.policy&variables=(conversationIds:List(2-abc))"
+)
+
+
+def _conversation_payload(*categories: str) -> bytes:
+    """The conversations query's answer for thread ``2-abc`` in ``categories``."""
+    conversation = {
+        "_type": "com.linkedin.messenger.Conversation",
+        "backendUrn": "urn:li:messagingThread:2-abc",
+        "categories": list(categories),
+    }
+    return json.dumps(
+        {"data": {"messengerConversationsByIds": [conversation]}}
+    ).encode()
+
+
+async def _archive_conversation_scenario(*, already: bool) -> dict[str, Any]:
+    """Archive a thread, or find it archived and leave its menu untouched."""
+    outcome = "already_archived" if already else "archived"
+    recorder = TraceRecorder(
+        f"archive_conversation__{outcome}",
+        _COMMON_ALLOWED | {"response.body.start", "response.body.finish"},
+    )
+    clock = FakeClock(recorder)
+    page = _page(recorder)
+    thread = "https://www.linkedin.com/messaging/thread/2-abc/"
+    folders = [("ARCHIVE",)] if already else [("INBOX", "PRIMARY_INBOX"), ("ARCHIVE",)]
+    page.goto_landings.extend([thread] * len(folders))
+    page.script(
+        "goto",
+        *(
+            lambda folder=folder: page.emit(
+                "response",
+                ScriptedResponse(
+                    recorder,
+                    CONVERSATIONS_RESPONSE_URL,
+                    _conversation_payload(*folder),
+                ),
+            )
+            for folder in folders
+        ),
+    )
+    page.script("evaluate:thread_options", THREAD_OPTIONS)
+    if not already:
+        page.declare_locator("main button[data-mcp-thread-options]", "thread_options")
+        page.declare_locator("[data-mcp-thread-archive]", "thread_archive_item")
+        page.script("evaluate:thread_menu_survey", {"seen": 0})
+        page.script("thread_options.click", None)
+        page.script("evaluate:thread_menu_items", {"archive": 1})
+        page.script("thread_archive_item.click", None)
+    extractor = _extractor(page)
+    arguments = {"thread_id": "2-abc"}
+    async with boundaries(recorder, clock):
+        with recorder.context("archive_conversation"):
+            result = await extractor.archive_conversation(**arguments)
+    page.assert_clean()
+    return recorder.trace(
+        {"method": "archive_conversation", "arguments": arguments}, result
+    )
+
+
 async def _invalid_message_scenario(message: str, label: str) -> dict[str, Any]:
     recorder = TraceRecorder(f"send_message__invalid_{label}", _COMMON_ALLOWED)
     clock = FakeClock(recorder)
@@ -906,6 +1173,8 @@ async def _single_capture_facade_scenario(method: str) -> dict[str, Any]:
         "About the job\nResult content" if method == "scrape_job" else "Result content"
     )
     page = _page(recorder).script("evaluate:root_content", _root(text))
+    if method == "get_company_employees":
+        page.script("evaluate:people_list_pager", False, False)
     extractor = _extractor(page)
     arguments: dict[str, Any]
     async with boundaries(recorder, clock):
@@ -969,6 +1238,63 @@ async def _description_missing_scenario() -> dict[str, Any]:
     )
 
 
+async def _job_apply_scenario() -> dict[str, Any]:
+    recorder = TraceRecorder("get_job_apply_url__easy_apply", _COMMON_ALLOWED)
+    clock = FakeClock(recorder)
+    page = _page(recorder).script(
+        "evaluate:job_apply_signals",
+        {"easy_apply": True, "external_link": None, "applied": False, "closed": False},
+    )
+    extractor = _extractor(page)
+    arguments = {"job_id": "123"}
+    async with boundaries(recorder, clock):
+        with recorder.context("get_job_apply_url"):
+            result = await extractor.get_job_apply_url(**arguments)
+    page.assert_clean()
+    return recorder.trace(
+        {"method": "get_job_apply_url", "arguments": arguments}, result
+    )
+
+
+async def _easy_apply_form_scenario() -> dict[str, Any]:
+    recorder = TraceRecorder("get_easy_apply_form__closed", _COMMON_ALLOWED)
+    clock = FakeClock(recorder)
+    page = _page(recorder).script(
+        "evaluate:job_apply_signals",
+        {"easy_apply": False, "external_link": None, "applied": False, "closed": True},
+    )
+    extractor = _extractor(page)
+    arguments = {"job_id": "123"}
+    async with boundaries(recorder, clock):
+        with recorder.context("get_easy_apply_form"):
+            result = await extractor.get_easy_apply_form(**arguments)
+    page.assert_clean()
+    return recorder.trace(
+        {"method": "get_easy_apply_form", "arguments": arguments}, result
+    )
+
+
+async def _submit_easy_apply_scenario() -> dict[str, Any]:
+    recorder = TraceRecorder("submit_easy_apply__closed", _COMMON_ALLOWED)
+    clock = FakeClock(recorder)
+    page = _page(recorder).script(
+        "evaluate:job_apply_signals",
+        {"easy_apply": False, "external_link": None, "applied": False, "closed": True},
+    )
+    extractor = _extractor(page)
+    arguments: dict[str, Any] = {
+        "job_id": "123",
+        "answers": {"First name": "Ada"},
+    }
+    async with boundaries(recorder, clock):
+        with recorder.context("submit_easy_apply"):
+            result = await extractor.submit_easy_apply(**arguments)
+    page.assert_clean()
+    return recorder.trace(
+        {"method": "submit_easy_apply", "arguments": arguments}, result
+    )
+
+
 async def _get_my_profile_scenario() -> dict[str, Any]:
     name = "get_my_profile__baseline"
     recorder = TraceRecorder(name, _COMMON_ALLOWED)
@@ -976,6 +1302,9 @@ async def _get_my_profile_scenario() -> dict[str, Any]:
     page = _page(recorder)
     page.goto_landings.append("https://www.linkedin.com/in/ada-lovelace/")
     page.script("evaluate:root_content", _root("Own profile"))
+    # main page already loaded by the /in/me/ redirect: no tracker, the text
+    # alone must hold still for 3 s (1 read + 6 polls)
+    page.script("evaluate:settle_text_length", *([1500] * 7))
     _script_profile_target(page, profile_urn="ACoAA-self")
     extractor = _extractor(page)
     async with boundaries(recorder, clock):
@@ -994,6 +1323,8 @@ async def _connect_scenario() -> dict[str, Any]:
     clock = FakeClock(recorder)
     page = _page(recorder)
     page.script("evaluate:root_content", _root("Own profile"))
+    # the profile main page settles first (1 read + 9 polls, see person sections)
+    page.script("evaluate:settle_text_length", *([1500] * 10))
     _script_profile_target(page, "unavailable")
     page.script(
         "evaluate:connection_action_signals",
@@ -1024,6 +1355,7 @@ async def _withdraw_scenario() -> dict[str, Any]:
     clock = FakeClock(recorder)
     page = _page(recorder)
     page.script("evaluate:root_content", _root("Profile"))
+    page.script("evaluate:settle_text_length", *([1500] * 10))
     _script_profile_target(page, "unavailable")
     page.script(
         "evaluate:connection_action_signals",
@@ -1158,6 +1490,10 @@ async def _sidebar_scenario() -> dict[str, Any]:
     )
 
 
+# What the page reports for its zone: the zone message times are rendered in.
+PAGE_TIME_ZONE = {"id": "Europe/Berlin", "offsetMinutes": 60}
+
+
 async def _conversation_scenario(method: str) -> dict[str, Any]:
     name = f"{method}__baseline"
     recorder = TraceRecorder(name, _COMMON_ALLOWED)
@@ -1174,7 +1510,13 @@ async def _conversation_scenario(method: str) -> dict[str, Any]:
             PlaywrightTimeoutError("no scripted rows"),
         )
     page.script("evaluate:root_content", _root("Conversation content"))
+    page.script("evaluate:page_time_zone", PAGE_TIME_ZONE)
     if method == "get_inbox":
+        page.script(
+            "evaluate:inbox_list_state",
+            {"rows": 0, "pager": False},
+            {"rows": 0, "pager": False},
+        )
         page.script(
             "wait_for_selector:conversation_rows",
             PlaywrightTimeoutError("no scripted rows"),
@@ -1221,9 +1563,17 @@ async def _conversation_row_resolution_scenario() -> dict[str, Any]:
     clock = FakeClock(recorder)
     page = _page(recorder)
     page.script("evaluate:scroll_main_region", True, True)
+    page.script(
+        "evaluate:inbox_list_state",
+        {"rows": 1, "pager": False},
+        {"rows": 1, "pager": False},
+        {"rows": 1, "pager": False},
+        {"rows": 1, "pager": False},
+    )
     page.script("evaluate:root_content", _root("Conversation content"))
     page.script("wait_for_selector:conversation_rows", None)
     page.script("evaluate:conversation_thread_refs", ROW_CLICK_STOPPED_OUTCOME)
+    page.script("evaluate:page_time_zone", PAGE_TIME_ZONE)
     extractor = _extractor(page)
     async with boundaries(recorder, clock):
         with recorder.context("get_inbox", "conversation"):
@@ -1280,12 +1630,21 @@ TOOL_FACADE_METHODS = {
     "get_pending_invitations",
     "get_post_comments",
     "get_saved_jobs",
+    "get_job_apply_url",
+    "get_easy_apply_form",
+    "submit_easy_apply",
+    "save_job",
+    "unsave_job",
+    "archive_job",
+    "dismiss_job",
     "get_sidebar_profiles",
     "scrape_company",
     "scrape_job",
     "scrape_person",
     "search_companies",
     "search_conversations",
+    "archive_conversation",
+    "reply_to_conversation",
     "search_jobs",
     "search_people",
     "search_posts",
@@ -1320,7 +1679,16 @@ async def build_policy_traces() -> dict[str, dict[str, Any]]:
             "/jobs/search-results/"
         ),
         "job-search-metadata-upgrade.json": await _job_search_upgrade_scenario(),
+        "job-search-dismiss.json": await _job_search_dismiss_scenario(),
         "saved-jobs.json": await _saved_jobs_scenario(),
+        "unsave-job.json": await _unsave_job_scenario(),
+        "archive-job.json": await _archive_job_scenario(),
+        "dismiss-job.json": await _dismiss_job_scenario(),
+        "save-job.json": await _save_job_scenario(already_saved=False),
+        "save-job-already-saved.json": await _save_job_scenario(already_saved=True),
+        "job-apply-url.json": await _job_apply_scenario(),
+        "easy-apply-form.json": await _easy_apply_form_scenario(),
+        "submit-easy-apply.json": await _submit_easy_apply_scenario(),
         "feed-stale.json": await _feed_stale_scenario(),
         "feed-response-success.json": await _feed_response_scenario(body_failure=False),
         "feed-response-failure.json": await _feed_response_scenario(body_failure=True),
@@ -1355,6 +1723,7 @@ async def build_policy_traces() -> dict[str, dict[str, Any]]:
         "message-thread-sent.json": await _thread_reply_scenario("sent"),
         "message-thread-unavailable.json": await _thread_reply_scenario("unavailable"),
         "message-thread-unconfirmed.json": await _thread_reply_scenario("unconfirmed"),
+        "reply-to-conversation.json": await _reply_to_conversation_scenario(),
         "connect.json": await _connect_scenario(),
         "withdraw-invitation.json": await _withdraw_scenario(),
         "pending-invitations.json": await _pending_invitations_scenario(),
@@ -1380,6 +1749,12 @@ async def build_policy_traces() -> dict[str, dict[str, Any]]:
         ),
         "conversation-row-resolution.json": (
             await _conversation_row_resolution_scenario()
+        ),
+        "archive-conversation.json": await _archive_conversation_scenario(
+            already=False
+        ),
+        "archive-conversation-already.json": await _archive_conversation_scenario(
+            already=True
         ),
     }
     return traces

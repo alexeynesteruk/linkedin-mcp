@@ -8,15 +8,15 @@ note-quota probe and the verification re-read after a write.
 
 Per the AGENTS.md Scraping Rules every decision here rests on a URL pattern
 (``/preload/custom-invite/?vanityName=USER``, ``/in/USER/edit/intro/``,
-``/messaging/compose/``), on the *presence* of an ARIA attribute
-(``aria-label`` on a button versus an anchor, ``aria-expanded`` on the menu
-opener) or on a structural count. No label value is read anywhere, so a
-German or an opaquely labelled page classifies exactly as an English one;
-``tests/test_action_signals_dom.py`` holds that line against a real DOM in
-all four label sets.
+``/messaging/compose/``), on a Connect component key, on the *presence* of
+an ARIA attribute (``aria-label`` on a button versus an anchor,
+``aria-expanded`` on the menu opener) or on a structural count. No label
+value is read anywhere, so a German or an opaquely labelled page classifies
+exactly as an English one; ``tests/test_action_signals_dom.py`` holds that
+line against a real DOM in all four label sets.
 
 The write gate is the reason the order of the checks below matters: the
-invite deeplink fires only after ``has_invite_anchor`` is true, and the only
+invite deeplink fires only after ``can_invite`` is true, and the only
 other thing that may open it is the note-quota probe, which never clicks a
 primary button.
 """
@@ -178,6 +178,102 @@ function findIncomingActionRow(main) {
 }
 """
 
+# Profile URL, Connect component key, and the other-member guard. Shared by
+# the signal probe, the Connect click, and the Pending withdraw click so a
+# layout change cannot be recognised in one place and missed in another.
+_CONNECT_CONTROL_FN_JS = r"""
+function matchesProfile(anchor, username) {
+  if (anchor.origin !== location.origin) return false;
+  const match = /^\/in\/([^/]+)\/?$/.exec(anchor.pathname);
+  if (!match) return false;
+  try {
+    return decodeURIComponent(match[1]).toLowerCase() === username.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+function isConnectKey(el) {
+  return /^ConnectButtonstate:invitation:urn:li:member:\d+_connect$/.test(
+    el.getAttribute('componentkey') || ''
+  );
+}
+function connectControlOf(el) {
+  if (isConnectKey(el)) return el;
+  return [...el.querySelectorAll('[componentkey]')].find(isConnectKey) || null;
+}
+function isEnabledControl(el) {
+  return el.getAttribute('aria-disabled') !== 'true';
+}
+function isBareOrigin(anchor) {
+  return anchor.origin === location.origin && anchor.pathname === '/';
+}
+function linksToOtherMember(root, username) {
+  return [...root.querySelectorAll('a[href]')].some(
+    (a) =>
+      a.origin === location.origin &&
+      /^\/in\/[^/]+\/?$/.test(a.pathname) &&
+      !matchesProfile(a, username)
+  );
+}
+function connectHrefOk(anchor, username, topCard, rootIsOtherMember) {
+  if (matchesProfile(anchor, username)) return true;
+  // Some top cards (live 2026-12-17) give Connect a bare-origin href.
+  // Only its place can scope it: it must sit in the top card, and that
+  // card must not be another member's.
+  return isBareOrigin(anchor) && topCard.contains(anchor) && !rootIsOtherMember;
+}
+function findTopCardConnect(main, username) {
+  const topCard = main.querySelector('section') || main.firstElementChild || main;
+  const actionRoot = findActionRoot(main);
+  if (actionRoot && topCard.contains(actionRoot)) {
+    const rootIsOtherMember = linksToOtherMember(actionRoot, username);
+    for (const a of actionRoot.querySelectorAll('a[href]')) {
+      if (
+        isConnectKey(a) &&
+        isEnabledControl(a) &&
+        connectHrefOk(a, username, topCard, rootIsOtherMember)
+      ) {
+        return a;
+      }
+    }
+  }
+  // A top card with Connect but no Message link gives findActionRoot no
+  // compose anchor, so it can settle on a later suggestion card. The top
+  // card's Connect is its first Connect link; suggestion cards render
+  // Connect as a button and link to their own member.
+  const first = [...topCard.querySelectorAll('a[href][componentkey]')].find(
+    isConnectKey
+  );
+  let row = first ? first.parentElement : null;
+  while (row && row !== main && row.querySelectorAll('a, button').length < 2) {
+    row = row.parentElement;
+  }
+  if (
+    first &&
+    row &&
+    row !== main &&
+    isEnabledControl(first) &&
+    (matchesProfile(first, username) || isBareOrigin(first)) &&
+    !linksToOtherMember(row, username)
+  ) {
+    return first;
+  }
+  return null;
+}
+function findMenuConnect() {
+  for (const item of document.querySelectorAll('[role="menu"] [role="menuitem"]')) {
+    const control = connectControlOf(item);
+    if (control && isEnabledControl(control) && isEnabledControl(item)) {
+      return item;
+    }
+  }
+  for (const el of document.querySelectorAll('[role="menu"] [componentkey]')) {
+    if (isConnectKey(el) && isEnabledControl(el)) return el;
+  }
+  return null;
+}
+"""
+
 # Locale-independent connection-state probe. Returns four booleans;
 # per AGENTS.md Scraping Rules, every signal is based on URL patterns
 # or ARIA-attribute *presence* — never on label text values.
@@ -195,11 +291,10 @@ function findIncomingActionRow(main) {
 #   action root. Primary action buttons (Follow / Connect /
 #   Save in Sales Navigator) carry aria-label for screen readers; the
 #   profile More button uses aria-expanded instead and is not counted.
-# - hasLabeledActionAnchor: at least one <a[aria-label]> inside the
-#   action root. LinkedIn renders the Pending state as an anchor (linking
-#   back to the profile URL) carrying aria-label like "Pending, click to
-#   withdraw…". The Message anchor has only aria-disabled, so a labeled
-#   anchor is the locale-independent Pending signal.
+# - hasLabeledActionAnchor: a labeled link back to the target profile in
+#   the action root. A Connect action with a component key takes precedence.
+# - hasConnectControl: an enabled Connect component key in the top card
+#   or in an open More menu.
 # - hasIncomingActionRow: the incoming-request fingerprint matched (see
 #   _FIND_INCOMING_ACTION_ROW_FN_JS). Computed independently of
 #   findActionRoot, which cannot locate the top-card row on incoming
@@ -215,6 +310,7 @@ ACTION_SIGNALS_JS = (
 """
     + _FIND_ACTION_ROOT_FN_JS
     + _FIND_INCOMING_ACTION_ROW_FN_JS
+    + _CONNECT_CONTROL_FN_JS
     + r"""
   const main = document.querySelector('main');
   if (!main) return null;
@@ -226,15 +322,11 @@ ACTION_SIGNALS_JS = (
   const hasInvite = !!document.querySelector(inviteSel);
   const hasEditIntro = !!main.querySelector(editSel);
 
-  const topCard = main.querySelector('section') || main.firstElementChild || main;
   const actionRoot = findActionRoot(main);
-  const topCardActionRoot =
-    actionRoot && topCard.contains(actionRoot) ? actionRoot : null;
 
   let hasComposeInActionRoot = false;
   let hasLabeledActionButton = false;
   let hasLabeledActionAnchor = false;
-  const actionAnchorLabels = [];
   if (actionRoot) {
     hasComposeInActionRoot =
       !!actionRoot.querySelector('a[href*="/messaging/compose/"]');
@@ -244,33 +336,16 @@ ACTION_SIGNALS_JS = (
         break;
       }
     }
-    for (const a of actionRoot.querySelectorAll('a')) {
-      if (a.hasAttribute('aria-label')) {
+    for (const a of actionRoot.querySelectorAll('a[href][aria-label]')) {
+      if (matchesProfile(a, username) && !isConnectKey(a)) {
         hasLabeledActionAnchor = true;
       }
     }
   }
-  if (topCardActionRoot) {
-    for (const a of topCardActionRoot.querySelectorAll('a[aria-label]')) {
-      const href = a.getAttribute('href') || '';
-      if (
-        !href.includes('/preload/custom-invite/') &&
-        !href.includes('/messaging/compose/')
-      ) {
-        actionAnchorLabels.push(a.getAttribute('aria-label') || '');
-      }
-    }
-  }
 
-  const menuItemLabels = [];
-  for (const item of document.querySelectorAll('[role="menu"] [role="menuitem"]')) {
-    if (item.hasAttribute('aria-label')) {
-      menuItemLabels.push(item.getAttribute('aria-label') || '');
-    }
-    for (const el of item.querySelectorAll('[aria-label]')) {
-      menuItemLabels.push(el.getAttribute('aria-label') || '');
-    }
-  }
+  const hasConnectControl = !!(
+    findTopCardConnect(main, username) || findMenuConnect()
+  );
 
   return {
     hasInvite,
@@ -278,37 +353,40 @@ ACTION_SIGNALS_JS = (
     hasEditIntro,
     hasLabeledActionButton,
     hasLabeledActionAnchor,
-    actionAnchorLabels,
-    menuItemLabels,
+    hasConnectControl,
     hasIncomingActionRow: !!findIncomingActionRow(main),
   };
 })
 """
 )
 
-CLICK_LABELED_INVITE_ANCHOR_JS = (
+CLICK_CONNECT_CONTROL_JS = (
     r"""
-((label) => {
+((username) => {
 """
     + _FIND_ACTION_ROOT_FN_JS
+    + _CONNECT_CONTROL_FN_JS
     + r"""
   const main = document.querySelector('main');
   if (!main) return false;
-  const topCard = main.querySelector('section') || main.firstElementChild || main;
-  const actionRoot = findActionRoot(main);
-  if (!actionRoot || !topCard.contains(actionRoot)) return false;
-  for (const a of actionRoot.querySelectorAll('a[aria-label]')) {
-    const href = a.getAttribute('href') || '';
-    if (
-      !href.includes('/preload/custom-invite/') &&
-      !href.includes('/messaging/compose/') &&
-      a.getAttribute('aria-label') === label
-    ) {
-      a.click();
-      return true;
-    }
-  }
-  return false;
+  const control = findTopCardConnect(main, username);
+  if (!control) return false;
+  control.click();
+  return true;
+})
+"""
+)
+
+CLICK_MENU_CONNECT_JS = (
+    r"""
+(() => {
+"""
+    + _CONNECT_CONTROL_FN_JS
+    + r"""
+  const item = findMenuConnect();
+  if (!item) return false;
+  item.click();
+  return true;
 })
 """
 )
@@ -386,27 +464,12 @@ OPEN_INCOMING_ROW_MORE_JS = (
 """
 )
 
-CLICK_MENU_INVITE_ITEM_JS = r"""
-((label) => {
-  for (const item of document.querySelectorAll('[role="menu"] [role="menuitem"]')) {
-    const own = item.getAttribute('aria-label') === label;
-    const held = [...item.querySelectorAll('[aria-label]')].some(
-      (el) => el.getAttribute('aria-label') === label
-    );
-    if (own || held) {
-      item.click();
-      return true;
-    }
-  }
-  return false;
-})
-"""
-
-
 # Click the Pending control that withdraws a sent invitation. LinkedIn renders
-# Pending as the one labeled <a> in the top-card action root (the signal
-# ``hasLabeledActionAnchor`` reads), so the click fires only when exactly one
-# such anchor exists; zero or several is a page this cannot reason about.
+# Pending as the one labeled <a> back to this profile in the top-card action
+# root (the signal ``hasLabeledActionAnchor`` reads), so the click fires only
+# when exactly one such anchor exists; zero or several is a page this cannot
+# reason about. A Connect control of the same shape is excluded by its
+# component key.
 #
 # The root must also sit in the top card, the scope the Accept row is held to.
 # ``findActionRoot`` walks from the first compose anchor in <main>, and on a
@@ -415,9 +478,10 @@ CLICK_MENU_INVITE_ITEM_JS = r"""
 # member) reads as Pending. The state read cannot tell; the click can refuse.
 CLICK_WITHDRAW_ANCHOR_JS = (
     r"""
-(() => {
+((username) => {
 """
     + _FIND_ACTION_ROOT_FN_JS
+    + _CONNECT_CONTROL_FN_JS
     + r"""
   const main = document.querySelector('main');
   if (!main) return false;
@@ -425,7 +489,9 @@ CLICK_WITHDRAW_ANCHOR_JS = (
   if (!actionRoot) return false;
   const topCard = main.querySelector('section') || main.firstElementChild || main;
   if (!topCard.contains(actionRoot)) return false;
-  const anchors = actionRoot.querySelectorAll('a[aria-label]');
+  const anchors = [...actionRoot.querySelectorAll('a[aria-label]')].filter(
+    (a) => matchesProfile(a, username) && !isConnectKey(a)
+  );
   if (anchors.length !== 1) return false;
   anchors[0].click();
   return true;
@@ -1117,20 +1183,7 @@ class ConnectionActions:
             has_labeled_action_button=bool(data.get("hasLabeledActionButton")),
             has_labeled_action_anchor=bool(data.get("hasLabeledActionAnchor")),
             has_incoming_action_row=bool(data.get("hasIncomingActionRow")),
-            invite_anchor_label=connection.invite_anchor_label(
-                [
-                    label
-                    for label in data.get("actionAnchorLabels") or []
-                    if isinstance(label, str)
-                ]
-            ),
-            menu_invite_label=connection.invite_anchor_label(
-                [
-                    label
-                    for label in data.get("menuItemLabels") or []
-                    if isinstance(label, str)
-                ]
-            ),
+            has_connect_control=bool(data.get("hasConnectControl")),
         )
 
     async def _read_signals_behind_more(self, username: str) -> ActionSignals | None:
@@ -1144,18 +1197,16 @@ class ConnectionActions:
             logger.debug("Escape after More-menu reread failed", exc_info=True)
         return signals
 
-    async def _click_menu_invite_item(self, label: str) -> bool:
-        """Open the More menu and click its Connect item carrying *label*."""
+    async def _click_menu_connect(self) -> bool:
+        """Open the More menu and click its Connect control."""
         if not await self._open_more_menu():
             return False
         try:
-            clicked = await self._session.page.evaluate(
-                CLICK_MENU_INVITE_ITEM_JS, label
-            )
+            clicked = await self._session.page.evaluate(CLICK_MENU_CONNECT_JS)
         except Exception:
             logger.debug("More-menu Connect click via JS failed", exc_info=True)
             clicked = False
-        if not clicked:
+        if clicked is not True:
             try:
                 await self._session.page.keyboard.press("Escape")
             except Exception:
@@ -1170,16 +1221,16 @@ class ConnectionActions:
             logger.debug("Profile invite dialog did not open from the More menu")
             return False
 
-    async def _click_labeled_invite_anchor(self, label: str) -> bool:
-        """Click the top-card Connect anchor carrying exactly *label*."""
+    async def _click_connect_control(self, username: str) -> bool:
+        """Click the top-card Connect control identified by its component key."""
         try:
             clicked = await self._session.page.evaluate(
-                CLICK_LABELED_INVITE_ANCHOR_JS, label
+                CLICK_CONNECT_CONTROL_JS, username
             )
         except Exception:
-            logger.debug("Connect anchor click via JS failed", exc_info=True)
+            logger.debug("Connect control click via JS failed", exc_info=True)
             return False
-        if not clicked:
+        if clicked is not True:
             return False
         try:
             await self._session.page.wait_for_selector(
@@ -1436,19 +1487,19 @@ class ConnectionActions:
         """Send a LinkedIn connection request or accept an incoming one.
 
         Detection is locale-independent: classification uses URL patterns
-        (vanityName invite anchor, edit-intro anchor) and ARIA-attribute
-        presence on top-card buttons (`aria-label` for primary actions,
-        `aria-expanded` for the More-menu opener). The deeplink-submit
-        path is gated strictly on `has_invite_anchor=True` *after* the
-        optional More-menu retry, so Pending and follow-only profiles
-        cannot trigger a write. If a note was requested but no invite
-        anchor is visible, the custom-invite deeplink may still be opened
-        only as a non-submitting note-quota probe. Sending itself uses the
-        ``/preload/custom-invite/?vanityName=`` deeplink, which works
-        whether the user-visible Connect button is in the action bar
-        or buried under the More menu. An incoming-request row is only
-        accepted after its own More menu has been opened and shown no invite
-        anchor, since a creator-mode top card has the same shape (#629).
+        (vanityName invite anchor, edit-intro anchor), the Connect component
+        key, and ARIA-attribute presence on top-card buttons (`aria-label`
+        for primary actions, `aria-expanded` for the More-menu opener). The
+        write path is gated strictly on `can_invite` *after* the optional
+        More-menu retry, so Pending and follow-only profiles cannot trigger
+        a write. If a note was requested but no invite control is visible,
+        the custom-invite deeplink may still be opened only as a
+        non-submitting note-quota probe. Sending uses the
+        ``/preload/custom-invite/?vanityName=`` deeplink when that anchor is
+        present, and otherwise clicks the Connect control the component key
+        identified. An incoming-request row is only accepted after its own
+        More menu has been opened and shown no invite control, since a
+        creator-mode top card has the same shape (#629).
 
         A note no account could send (over ``MAX_INVITE_NOTE_LENGTH``) is
         refused as ``note_too_long`` before any page is opened. The dialog
@@ -1654,15 +1705,10 @@ class ConnectionActions:
 
         dialog_opened = False
         via_menu = False
-        if not note and not signals.has_invite_anchor:
-            if signals.invite_anchor_label is not None:
-                dialog_opened = await self._click_labeled_invite_anchor(
-                    signals.invite_anchor_label
-                )
-            elif signals.menu_invite_label is not None:
-                dialog_opened = await self._click_menu_invite_item(
-                    signals.menu_invite_label
-                )
+        if not note and not signals.has_invite_anchor and signals.has_connect_control:
+            dialog_opened = await self._click_connect_control(username)
+            if not dialog_opened:
+                dialog_opened = await self._click_menu_connect()
                 via_menu = dialog_opened
 
         try:
@@ -1769,10 +1815,13 @@ class ConnectionActions:
             profile=verified_text or page_text,
         )
 
-    async def _click_withdraw_anchor(self) -> bool:
+    async def _click_withdraw_anchor(self, username: str) -> bool:
         """Click the Pending control; True iff exactly one was there to click."""
         try:
-            return bool(await self._session.page.evaluate(CLICK_WITHDRAW_ANCHOR_JS))
+            return (
+                await self._session.page.evaluate(CLICK_WITHDRAW_ANCHOR_JS, username)
+                is True
+            )
         except Exception:
             logger.debug("Withdraw anchor click via JS failed", exc_info=True)
             return False
@@ -1851,7 +1900,7 @@ class ConnectionActions:
                 profile=page_text,
             )
 
-        if not await self._click_withdraw_anchor():
+        if not await self._click_withdraw_anchor(username):
             return _withdraw_result(
                 url,
                 "withdraw_unavailable",

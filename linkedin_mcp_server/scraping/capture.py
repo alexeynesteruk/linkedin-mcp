@@ -26,6 +26,8 @@ from linkedin_mcp_server.scraping.content import PageContentReader
 from linkedin_mcp_server.scraping.contracts import (
     RATE_LIMITED_SECTION_TEXT,
     ExtractedSection,
+    list_incomplete_section_error,
+    unsettled_page_section_error,
 )
 from linkedin_mcp_server.scraping.feed_payload import (
     append_permalink_references,
@@ -33,7 +35,10 @@ from linkedin_mcp_server.scraping.feed_payload import (
     permalink_paths_from_payload,
 )
 from linkedin_mcp_server.scraping.link_metadata import build_references
-from linkedin_mcp_server.scraping.list_scroll import scroll_list_collecting
+from linkedin_mcp_server.scraping.list_scroll import (
+    DEFAULT_LIST_ROUNDS,
+    scroll_list_collecting,
+)
 from linkedin_mcp_server.scraping.navigation import PageNavigator
 from linkedin_mcp_server.scraping.session import ScrapingSession
 from linkedin_mcp_server.scraping.text import (
@@ -46,6 +51,97 @@ from linkedin_mcp_server.scraping.text import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Company /people/ grows through a pager after the last profile link.
+# The control's visible text is locale-dependent, so the pager is the last
+# visible ``main button`` that sits after that link and is not inside a
+# person card. CDP attach does not force en-US, so an English label table
+# would miss a German people page.
+_PEOPLE_PAGER_FN_JS = r"""
+function peoplePagerButton() {
+  const main = document.querySelector('main');
+  if (!main) return null;
+  const people = [...main.querySelectorAll('a[href*="/in/"]')];
+  if (people.length === 0) return null;
+  const lastPerson = people[people.length - 1];
+  const visible = (el) =>
+    !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length) &&
+    getComputedStyle(el).visibility !== 'hidden';
+  const profileKey = (anchor) => {
+    try {
+      const href = anchor.getAttribute('href') || '';
+      const path = new URL(href, 'https://www.linkedin.com').pathname;
+      const match = /^\/in\/([^/]+)\/?/.exec(path);
+      return match ? decodeURIComponent(match[1]).toLowerCase() : null;
+    } catch {
+      return null;
+    }
+  };
+  const uniqueProfileKeys = (root) => {
+    const keys = new Set();
+    for (const anchor of root.querySelectorAll('a[href*="/in/"]')) {
+      const key = profileKey(anchor);
+      if (key) keys.add(key);
+    }
+    return keys;
+  };
+  // A person card is the wrapper around one member. A list or section
+  // also holds /in/ links, so walking up until any such link appears
+  // would hide a pager that sits in that wrapper after the last card.
+  const personCardRoot = (link) => {
+    const key = profileKey(link);
+    let card = link;
+    while (card.parentElement && card.parentElement !== main) {
+      const parent = card.parentElement;
+      const keys = uniqueProfileKeys(parent);
+      if ([...keys].some((other) => other !== key)) break;
+      const outside = [...parent.querySelectorAll('button')].some(
+        (button) =>
+          !card.contains(button) &&
+          !!(link.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING)
+      );
+      if (outside) break;
+      card = parent;
+    }
+    return card;
+  };
+  const inPersonCard = (button) =>
+    people.some((link) => personCardRoot(link).contains(button));
+  const afterLastPerson = (button) =>
+    !!(lastPerson.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const candidates = [...main.querySelectorAll('button')].filter(
+    (button) => visible(button) && afterLastPerson(button) && !inPersonCard(button)
+  );
+  return candidates.length ? candidates[candidates.length - 1] : null;
+}
+"""
+
+PEOPLE_PAGER_PRESENT_JS = (
+    r"""
+(() => {
+  // people_list_pager
+"""
+    + _PEOPLE_PAGER_FN_JS
+    + r"""
+  return peoplePagerButton() !== null;
+})()
+"""
+)
+
+CLICK_PEOPLE_PAGER_JS = (
+    r"""
+(() => {
+  // people_list_pager_click
+"""
+    + _PEOPLE_PAGER_FN_JS
+    + r"""
+  const button = peoplePagerButton();
+  if (!button) return false;
+  button.click();
+  return true;
+})()
+"""
+)
 
 # Backoff before retrying a temporarily blocked page. Owned here rather than
 # copied, because the job-page reads that still sit on the facade share it: two
@@ -71,6 +167,7 @@ class CaptureMode(Flag):
     JOB_POSTING = auto()
     COMMENT_THREAD = auto()
     SKILLS = auto()
+    SETTLE = auto()
 
 
 @dataclass(frozen=True)
@@ -88,7 +185,7 @@ def capture_plan_for_url(url: str, max_scrolls: int | None = None) -> CapturePla
     if "/recent-activity/" in path or (
         "/company/" in path and path.rstrip("/").endswith("/posts")
     ):
-        mode |= CaptureMode.ACTIVITY
+        mode |= CaptureMode.ACTIVITY | CaptureMode.POST_PERMALINKS
     if "/search/results/" in path:
         mode |= CaptureMode.SEARCH_RESULTS
     if path.startswith("/search/results/content"):
@@ -100,6 +197,94 @@ def capture_plan_for_url(url: str, max_scrolls: int | None = None) -> CapturePla
     if path.rstrip("/").endswith("/details/skills"):
         mode |= CaptureMode.SKILLS
     return CapturePlan(mode=mode, max_scrolls=max_scrolls)
+
+
+# The profile main page loads in stages. Its first paint holds the top card and
+# the sidebar only. About, Services, Activity and the other cards arrive later
+# through React Server Component fetches (/flagship-web/rsc-action/actions/...),
+# which start about 0.7 s after the load event and finish 2-3 s after it. A
+# capture right after navigation returned the top card only (measured on a
+# profile in 11/2026: 1,505 characters at first paint, 6,170 when settled, with
+# the text unchanged for 1.7 s before the cards arrived). So text stability
+# alone is not a safe signal. SETTLE waits for those fetches instead.
+_LAZY_COMPONENT_PATH = "/flagship-web/rsc-action/actions/"
+# One of those requests is a long-lived stream that stays open while the page
+# is open (measured 11/2026: the cards were in after 1 s, the stream still open
+# at 15 s). It marks that hydration started but is never waited for.
+_LAZY_COMPONENT_STREAM = "/flagship-web/rsc-action/actions/server-stream-request"
+_SETTLE_POLL = 0.5
+# Text unchanged and no component fetch in flight for this long: settled.
+_SETTLE_QUIET = 1.0
+# How long to wait for the first component fetch before trusting the text alone.
+_SETTLE_FIRST_FETCH = 4.0
+# Without a tracker (main page already loaded before the capture started), the
+# text alone must hold still longer than the 1.7 s gap measured above.
+_SETTLE_FALLBACK_QUIET = 3.0
+# Hard cap. The capture then reads what rendered and logs a warning.
+_SETTLE_CAP = 15.0
+# Text length only, so it reads the same in every locale.
+_SETTLE_TEXT_LENGTH = (
+    "() => { const settleMain = document.querySelector('main');"
+    " return (settleMain?.innerText || '').length; }"
+)
+
+
+def _is_lazy_component_request(url: str) -> bool:
+    """True for the server-component fetches that fill in a profile page."""
+    return _LAZY_COMPONENT_PATH in urlparse(url).path
+
+
+class _HydrationTracker:
+    """Count lazy component fetches started and still in flight on a page.
+
+    Installed before navigation, like the permalink listener, because the
+    first fetches start right after the load event.
+    """
+
+    def __init__(self, page: Any):
+        self._page = page
+        # Keyed by identity, holding the request so its id cannot be reused
+        # while it is tracked. Playwright does not promise hashable requests.
+        self._in_flight: dict[int, Any] = {}
+        self.started = 0
+
+    @property
+    def pending(self) -> int:
+        return len(self._in_flight)
+
+    def install(self) -> None:
+        self._page.on("request", self._on_request)
+        self._page.on("requestfinished", self._on_done)
+        self._page.on("requestfailed", self._on_done)
+
+    def remove(self) -> None:
+        for event, handler in (
+            ("request", self._on_request),
+            ("requestfinished", self._on_done),
+            ("requestfailed", self._on_done),
+        ):
+            try:
+                self._page.remove_listener(event, handler)
+            except Exception:
+                logger.debug("Failed to remove hydration listener", exc_info=True)
+
+    def reset(self) -> None:
+        """Forget an attempt that will be retried after a fresh navigation."""
+        self._in_flight.clear()
+        self.started = 0
+
+    def _on_request(self, request: Any) -> None:
+        try:
+            url = request.url
+        except Exception:
+            return
+        if _is_lazy_component_request(url):
+            self.started += 1
+            if urlparse(url).path.rstrip("/") != _LAZY_COMPONENT_STREAM:
+                self._in_flight[id(request)] = request
+
+    def _on_done(self, request: Any) -> None:
+        self._in_flight.pop(id(request), None)
 
 
 class _PermalinkResponseListener:
@@ -257,9 +442,15 @@ class SectionCapture:
         if CaptureMode.POST_PERMALINKS in plan.mode:
             listener = _PermalinkResponseListener(self._session.page)
             listener.install()
+        tracker: _HydrationTracker | None = None
+        if CaptureMode.SETTLE in plan.mode:
+            tracker = _HydrationTracker(self._session.page)
+            tracker.install()
         try:
             try:
-                result = await self._capture_once(url, section_name, plan, listener)
+                result = await self._capture_once(
+                    url, section_name, plan, listener, tracker
+                )
                 if result.text != RATE_LIMITED_SECTION_TEXT:
                     return result
 
@@ -285,7 +476,11 @@ class SectionCapture:
                 await self._session.delay(RATE_LIMIT_RETRY_DELAY)
                 if listener is not None:
                     listener.install()
-                return await self._capture_once(url, section_name, plan, listener)
+                if tracker is not None:
+                    tracker.reset()
+                return await self._capture_once(
+                    url, section_name, plan, listener, tracker
+                )
 
             except LinkedInScraperException:
                 raise
@@ -323,6 +518,8 @@ class SectionCapture:
                 )
 
         finally:
+            if tracker is not None:
+                tracker.remove()
             if listener is not None:
                 listener.remove()
                 await listener.drain()
@@ -333,14 +530,55 @@ class SectionCapture:
         section_name: str,
         plan: CapturePlan,
         permalink_capture: _PermalinkResponseListener | None = None,
+        hydration: _HydrationTracker | None = None,
     ) -> ExtractedSection:
         """Single attempt to navigate and capture a section."""
         await self._navigator._navigate_to_page(url)
         if CaptureMode.OVERLAY in plan.mode:
             return await self._extract_overlay_content(url, section_name)
         return await self._extract_loaded_section(
-            url, section_name, plan, permalink_capture=permalink_capture
+            url,
+            section_name,
+            plan,
+            permalink_capture=permalink_capture,
+            hydration=hydration,
         )
+
+    async def _settle(self, url: str, hydration: _HydrationTracker | None) -> bool:
+        """Wait until a staged page has loaded its lazy cards. See _SETTLE_* above.
+
+        Counts time in poll steps through the session delay, so the wait is the
+        same under a fake clock. Returns False when the cap was reached.
+        """
+        quiet_needed = (
+            _SETTLE_QUIET if hydration is not None else _SETTLE_FALLBACK_QUIET
+        )
+        last = await self._session.page.evaluate(_SETTLE_TEXT_LENGTH)
+        elapsed = quiet = 0.0
+        while elapsed < _SETTLE_CAP:
+            await self._session.delay(_SETTLE_POLL)
+            elapsed += _SETTLE_POLL
+            length = await self._session.page.evaluate(_SETTLE_TEXT_LENGTH)
+            busy = hydration is not None and hydration.pending > 0
+            waiting_first = (
+                hydration is not None
+                and hydration.started == 0
+                and elapsed < _SETTLE_FIRST_FETCH
+            )
+            if length != last or busy or waiting_first:
+                last, quiet = length, 0.0
+            else:
+                quiet += _SETTLE_POLL
+                if quiet >= quiet_needed:
+                    logger.debug(
+                        "Page %s settled after %.1fs, %d component fetches",
+                        url,
+                        elapsed,
+                        hydration.started if hydration is not None else -1,
+                    )
+                    return True
+        logger.warning("Page %s did not settle within %.0fs", url, _SETTLE_CAP)
+        return False
 
     async def _extract_loaded_section(
         self,
@@ -349,6 +587,7 @@ class SectionCapture:
         plan: CapturePlan,
         *,
         permalink_capture: _PermalinkResponseListener | None = None,
+        hydration: _HydrationTracker | None = None,
     ) -> ExtractedSection:
         """Run an explicit post-navigation extraction plan on the current page."""
         await self._session.check_rate_limit()
@@ -359,6 +598,10 @@ class SectionCapture:
             logger.debug("No <main> element found on %s", url)
 
         await self._session.dismiss_modal()
+
+        settled = True
+        if CaptureMode.SETTLE in plan.mode:
+            settled = await self._settle(url, hydration)
 
         if CaptureMode.ACTIVITY in plan.mode:
             try:
@@ -401,6 +644,37 @@ class SectionCapture:
                 )
             except PlaywrightTimeoutError:
                 logger.debug("Company people listing did not appear on %s", url)
+
+        # Detail pages and the company /people/ listing both grow through a
+        # pager at the end of the list. People uses a structural pager
+        # because CDP attach does not force en-US.
+        pager_error: dict[str, str] | None = None
+        people_clicks = 0
+        people_ended = False
+        if CaptureMode.COMPANY_PEOPLE in plan.mode:
+            max_clicks = plan.max_scrolls if plan.max_scrolls is not None else 5
+            for i in range(max_clicks):
+                await self._session.scroll_body(pause_time=0.5, max_scrolls=1)
+                try:
+                    present = await self._session.page.evaluate(PEOPLE_PAGER_PRESENT_JS)
+                except Exception as e:
+                    logger.debug("People pager check failed: %s", e)
+                    break
+                if present is not True:
+                    people_ended = present is False
+                    break
+                try:
+                    clicked = await self._session.page.evaluate(CLICK_PEOPLE_PAGER_JS)
+                except PlaywrightTimeoutError:
+                    logger.debug("People pager click timed out after %d clicks", i)
+                    break
+                except Exception as e:
+                    logger.debug("People pager click failed: %s", e)
+                    break
+                if clicked is not True:
+                    break
+                people_clicks += 1
+                await self._session.delay(1.0)
 
         if CaptureMode.DETAILS in plan.mode:
             try:
@@ -479,18 +753,37 @@ class SectionCapture:
             await expand_comment_thread(self._session, plan.max_scrolls)
 
         collected: dict[str, Any] | None = None
+        skills_error: dict[str, str] | None = None
         if CaptureMode.SKILLS in plan.mode:
-            collected = await scroll_list_collecting(
+            listed = await scroll_list_collecting(
                 self._session,
                 lambda: self._content._extract_root_content(["main"]),
                 plan.max_scrolls,
             )
+            collected = listed.snapshot
+            if not listed.complete:
+                rounds = (
+                    plan.max_scrolls
+                    if plan.max_scrolls is not None
+                    else DEFAULT_LIST_ROUNDS
+                )
+                skills_error = list_incomplete_section_error(
+                    f"The skills list was still growing after {rounds} scroll "
+                    "rounds; a higher max_scrolls or another call may return more."
+                )
         elif CaptureMode.ACTIVITY in plan.mode:
             scrolls = plan.max_scrolls if plan.max_scrolls is not None else 10
             await self._session.scroll_body(pause_time=1.0, max_scrolls=scrolls)
         else:
             scrolls = plan.max_scrolls if plan.max_scrolls is not None else 5
             await self._session.scroll_body(pause_time=0.5, max_scrolls=scrolls)
+
+        # Checked after the read's own scroll, which can bring back a pager
+        # the click loop saw gone.
+        if CaptureMode.COMPANY_PEOPLE in plan.mode:
+            pager_error = await self._people_pager_outlasted(
+                people_clicks, ended=people_ended
+            )
 
         raw_result = (
             collected
@@ -514,7 +807,38 @@ class SectionCapture:
             references = append_permalink_references(
                 references, captured, context=section_name
             )
+        list_error = skills_error or pager_error
+        if list_error is not None:
+            return ExtractedSection(
+                text=cleaned, references=references, error=list_error
+            )
+        if not settled:
+            return ExtractedSection(
+                text=cleaned,
+                references=references,
+                error=unsettled_page_section_error(_SETTLE_CAP),
+            )
         return ExtractedSection(text=cleaned, references=references)
+
+    async def _people_pager_outlasted(
+        self, clicks: int, *, ended: bool
+    ) -> dict[str, str] | None:
+        """The ``list_incomplete`` error when the people pager outlasted the loop."""
+        try:
+            present = await self._session.page.evaluate(PEOPLE_PAGER_PRESENT_JS)
+        except Exception as e:
+            logger.debug("People pager check failed: %s", e)
+            if ended:
+                return None
+            present = True
+        if present is not True:
+            return None
+        logger.warning("People pager still shown after %d clicks", clicks)
+        return list_incomplete_section_error(
+            f"The read stopped after {clicks} people-list pager clicks before "
+            "the list showed its end; a higher max_scrolls or another call may "
+            "return more."
+        )
 
     async def _extract_overlay(
         self,

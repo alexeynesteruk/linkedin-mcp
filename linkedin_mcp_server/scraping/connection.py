@@ -1,19 +1,23 @@
 """Locale-independent connection-state detection from action-area DOM signals.
 
-LinkedIn translates every visible label, but the URLs it links to and the
-ARIA attributes it sets do not depend on UI language. Detection here uses:
+LinkedIn translates every visible label, but the URLs it links to, the
+component keys it stamps on controls, and the ARIA attributes it sets do
+not depend on UI language. Detection here uses:
 
 * ``/in/USER/edit/intro/`` anchor → self profile
 * ``/preload/custom-invite/?vanityName=USER`` anchor → connectable
+* a Connect component key
+  ``ConnectButtonstate:invitation:urn:li:member:<id>_connect`` on a
+  top-card or More-menu control → connectable
 * ``/messaging/compose/`` anchor presence inside the top-card action root,
   combined with attribute-presence checks on action buttons
   (``aria-label`` set vs. unset on ``<button>``s) → 1st-degree vs. follow-only
 
 Per ``AGENTS.md`` Scraping Rules, classification logic relies on URL
-patterns and attribute *presence* — never on the values of locale-dependent
-text labels like "Connect", "Follow", or "1st". Incoming-request detection
-is fully structural: the Accept/Ignore action row is fingerprinted by
-attribute presence, element counts, and DOM order
+patterns, component keys, and attribute *presence* — never on the values
+of locale-dependent text labels like "Connect", "Follow", or "1st".
+Incoming-request detection is fully structural: the Accept/Ignore action
+row is fingerprinted by attribute presence, element counts, and DOM order
 (see :attr:`ActionSignals.has_incoming_action_row`), so no text labels are
 read for any state.
 """
@@ -21,29 +25,7 @@ read for any state.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import re
 from typing import Literal
-
-# Since November 2026 LinkedIn renders the top-card Connect action as a
-# labeled ``<a>`` linking to the profile itself, with no
-# ``/preload/custom-invite/`` href. The Pending control has the very same
-# shape (a labeled ``<a>`` linking to the profile), so the label value is the
-# only signal that tells an invitation to send from one already sent
-# (upstream issue #1494). Per the AGENTS.md Scraping Rules that text is
-# guarded behind this per-locale table. A label in a language not listed here
-# matches nothing and keeps the old reading (``pending``), so an unknown
-# label can never open the write path.
-INVITE_ANCHOR_LABELS: dict[str, re.Pattern[str]] = {
-    "en": re.compile(r"^Invite .+ to connect$"),
-}
-
-
-def invite_anchor_label(labels: list[str]) -> str | None:
-    """Return the first label that is a known 'Invite … to connect' label."""
-    for label in labels:
-        if any(p.match(label.strip()) for p in INVITE_ANCHOR_LABELS.values()):
-            return label
-    return None
 
 
 ConnectionState = Literal[
@@ -61,11 +43,11 @@ ConnectionState = Literal[
 class ActionSignals:
     """Structural signals read from the top-card action area.
 
-    All fields are locale-independent: each is the result of either a URL
-    pattern match or the *presence* (not value) of an ARIA attribute.
-    Detection downstream never reads the contents of an aria-label —
-    only whether it is set on a button — so the verb portion of labels
-    like "Follow {Name}" or "Folgen {Name}" is irrelevant.
+    All fields are locale-independent: they use URL patterns, component
+    keys, or the *presence* (not value) of ARIA attributes. Detection
+    downstream never reads the contents of an aria-label — only whether
+    it is set on a button — so the verb portion of labels like
+    "Follow {Name}" or "Folgen {Name}" is irrelevant.
     """
 
     has_invite_anchor: bool
@@ -92,13 +74,11 @@ class ActionSignals:
     primary action ``<button>`` targeting this person."""
 
     has_labeled_action_anchor: bool
-    """At least one ``<a>`` with an ``aria-label`` attribute exists
-    inside the action root. LinkedIn renders the Pending state as an
-    ``<a>`` (linking to the profile URL) with an ``aria-label`` like
-    "Pending, click to withdraw invitation sent to {Name}", whereas the
+    """A labeled link back to the target profile in the action root,
+    excluding links whose component key identifies a Connect action.
+    LinkedIn renders the Pending state as that anchor, whereas the
     Message anchor carries only ``aria-disabled``. The label *value* is
-    locale-dependent and not read; presence-on-an-``<a>`` is the
-    locale-independent Pending signal."""
+    locale-dependent and not read."""
 
     has_incoming_action_row: bool
     """The top-card action row matches the incoming-request fingerprint:
@@ -113,26 +93,17 @@ class ActionSignals:
     finds no top-card root on incoming profiles (they have no Message
     button) and would otherwise mis-anchor on sidebar cards."""
 
-    invite_anchor_label: str | None = None
-    """The ``aria-label`` of a labeled ``<a>`` in the action root that
-    matches :data:`INVITE_ANCHOR_LABELS` — the Connect control in the
-    November 2026 layout, which carries no invite URL. ``None`` when no
-    label matched."""
-
-    menu_invite_label: str | None = None
-    """The same label read from inside an open More menu: a
-    ``[role="menuitem"]`` that carries it, or holds an element that does.
-    ``None`` when the menu is closed or no label matched."""
+    has_connect_control: bool = False
+    """A Connect component key on an enabled control in the top-card
+    action area, or in an open More menu. The key is locale-independent
+    and is what tells a November 2026 Connect link from a Pending link
+    of the same shape (upstream issues #1494 and #1644)."""
 
     @property
     def can_invite(self) -> bool:
-        """LinkedIn exposes a way to invite: the invite URL, the labeled
-        Connect anchor, or the Connect item of an open More menu."""
-        return (
-            self.has_invite_anchor
-            or self.invite_anchor_label is not None
-            or self.menu_invite_label is not None
-        )
+        """LinkedIn exposes a way to invite: the invite URL, or a Connect
+        control identified by its component key."""
+        return self.has_invite_anchor or self.has_connect_control
 
 
 def detect_connection_state(signals: ActionSignals) -> ConnectionState:
@@ -141,23 +112,24 @@ def detect_connection_state(signals: ActionSignals) -> ConnectionState:
     Resolution order:
 
     1. ``self_profile`` — edit-intro anchor (URL).
-    2. ``connectable`` — vanityName invite anchor (URL), or a labeled
-       action ``<a>`` whose label is a known Connect label. Must precede
-       the pending check: both are labeled anchors in the action root.
+    2. ``connectable`` — vanityName invite anchor (URL), or a Connect
+       component key on an enabled top-card or More-menu control. Must
+       precede the pending check: both can be labeled anchors in the
+       action root.
     3. ``incoming_request`` — structural action-row fingerprint. Must
        precede the pending check: incoming profiles have no Message
        button in the top card, so the compose-anchor action-root walk
        mis-anchors on sidebar cards whose labeled anchors would
        otherwise satisfy the pending signal.
-    4. ``pending`` — labeled action ``<a>`` in the action root (the
-       Pending control LinkedIn renders for invitations awaiting
+    4. ``pending`` — labeled action ``<a>`` back to the target profile
+       (the Pending control LinkedIn renders for invitations awaiting
        response).
     5. ``already_connected`` — compose anchor present in action root and
        no labeled action button. (1st-degree connections render Message
        as the primary action; there is no Follow/Connect button.)
     6. ``follow_only`` — compose anchor present in action root and at
        least one labeled action ``<button>`` (Follow / Save in Sales
-       Navigator), but no invite anchor anywhere. The
+       Navigator), but no invite control anywhere. The
        ``connect_with_person`` write-gate prevents the deeplink from
        firing on this state.
     7. ``unavailable`` — fallthrough (e.g. profile pages where the

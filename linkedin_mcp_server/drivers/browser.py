@@ -299,6 +299,10 @@ async def _feed_auth_succeeds(
     except OffLinkedInLandingError:
         # Also the recursive retries' refusal, which runs inside this try.
         raise
+    except NetworkError:
+        # A nested retry that already decided the session must be kept
+        # raises through this try; swallowing it would retire the profile.
+        raise
     except Exception as exc:
         # Before anything else: a proxy fault is not a dead session. Returning
         # False here would have the caller retire a valid profile and tell the
@@ -355,8 +359,8 @@ async def _feed_auth_succeeds(
             raise_if_proxy_configured(exc)
             # The same reasoning without a proxy, for the failures that name
             # themselves: Chromium says outright that LinkedIn was not
-            # reached. A bare timeout still reports False, since nothing says
-            # what it waited on.
+            # reached. A timeout with no barrier is the same kind of
+            # unchecked session: keep it rather than report signed-out.
             code = _unreachable_error_code(exc)
             if code is not None:
                 raise NetworkError(
@@ -364,7 +368,25 @@ async def _feed_auth_succeeds(
                     "session was not checked and has been kept. Check the "
                     "connection and retry."
                 ) from None
+            # A slow CDP attach can time out on /feed/ with no auth barrier
+            # and no Chromium unreachable code. That is not evidence the
+            # session is dead: retiring it would demand a login the timeout
+            # cannot justify. Broader than a /feed/-only keep, because any
+            # timeout with no barrier leaves the session unchecked.
+            if _is_navigation_timeout(exc):
+                raise NetworkError(
+                    "LinkedIn did not finish loading the feed in time, so the "
+                    "stored session was not checked and has been kept. Retry."
+                ) from None
         return False
+
+
+def _is_navigation_timeout(exc: BaseException) -> bool:
+    """Whether *exc* is a navigation timeout rather than a dead session."""
+    if "Timeout" in type(exc).__name__:
+        return True
+    message = str(exc)
+    return "Timeout" in message and "exceeded" in message
 
 
 def _launch_options() -> tuple[dict[str, Any], dict[str, int]]:
@@ -1255,6 +1277,25 @@ async def check_rate_limit() -> None:
     """
     browser = await get_or_create_browser()
     await detect_rate_limit(browser.page)
+
+
+def browser_activity() -> dict[str, Any]:
+    """This process's browser as module state records it, without touching one.
+
+    ``idle_seconds`` is ``None`` until a call has ended, as for the idle timer.
+    ``page_lost`` is true once this launch can no longer serve a call.
+    """
+    idle = None if _last_activity is None else time.monotonic() - _last_activity
+    return {
+        "manager_present": _browser is not None,
+        "page_lost": (
+            _browser.lost_reason() is not None if _browser is not None else None
+        ),
+        "lifecycle_busy": _browser_lifecycle_lock.locked(),
+        "lease_retained": _browser_lease is not None,
+        "idle_seconds": None if idle is None else round(idle, 1),
+        "calls_in_flight": _calls_in_flight,
+    }
 
 
 def note_call_started() -> None:

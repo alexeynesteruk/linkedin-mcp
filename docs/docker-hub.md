@@ -6,23 +6,31 @@ A Model Context Protocol (MCP) server that connects AI assistants to LinkedIn. A
 
 ## Features
 
-- **Profile Access**: Get detailed LinkedIn profile information including experience, education, skills, projects, certifications, and more
+- **Profile Access**: Get detailed LinkedIn profile information including experience, education, skills, projects, certifications, volunteering, and more
 - **Own Profile**: Fetch the authenticated user's own profile to give agents self-context
 - **Profile Connections**: Send or accept connection requests. Omit the note or pass `""` to proceed without one. Whitespace-only notes and disallowed control characters are refused
 - **Sidebar Profiles**: Extract profile URLs from the sidebar recommendation sections on a profile page ("More profiles for you", "Explore premium profiles", "People you may know")
-- **Messaging**: List the inbox, read a conversation by username or thread ID, search messages by a nonblank keyword, and send a message with explicit confirmation, either as a reply inside an existing thread (by `thread_id`) or to a profile (profile-based send may open a separate DM rather than reply in an existing thread)
+- **Messaging**: List the inbox, read a conversation by username or thread ID, search messages by a nonblank keyword, archive a conversation by thread ID, and send a message with explicit confirmation, either as a reply inside an existing thread (by `thread_id` or `reply_to_conversation`) or to a profile (profile-based send may open a separate DM rather than reply in an existing thread)
 - **Company Profiles**: Extract comprehensive company data, including the LinkedIn company URN id (used by LinkedIn's people-search `currentCompany` URL facet)
 - **Company Employees**: List employees at a company with optional keyword filtering
 - **Company Search**: Search for companies by keyword
 - **Job Details**: Read a posting by ID, posting URL, or a search or collection link with one selected job
-- **Job Search**: Search for jobs with keywords and location filters
-- **Saved Jobs**: List job postings saved by the authenticated user
-- **People Search**: Search for people by keywords and location
+- **Job Apply URL**: Read how a posting takes applications and the employer link for an external posting
+- **Easy Apply Forms**: Read the questions of a job's Easy Apply form, with each field's type, options and prefilled value, without typing or submitting
+- **Easy Apply Submission**: Answer an Easy Apply form by the labels the reader returned, and send it only with explicit confirmation
+- **Job Search**: Search for jobs with keywords and location filters; `start` continues from a previous offset, and `dismiss_ids` dismisses listed jobs
+- **Saved Jobs**: List jobs on one job-tracker tab (`stage`: saved, in_progress, applied, archived)
+- **Save Jobs**: Save a job posting to the authenticated user's saved jobs
+- **Unsave Jobs**: Remove a job from the saved jobs through the job tracker
+- **Archive Jobs**: Move a job to the job tracker's archived tab
+- **Dismiss Jobs**: Dismiss a job from job search so later searches no longer show it
+- **People Search**: Search for people by keywords, location, connection degree, current company, `geo_urn`, and `connection_of`
 - **Person Posts**: Get recent activity/posts from a person's profile
 - **Company Posts**: Get recent posts from a company's LinkedIn feed
 - **Home Feed**: Get recent posts from the authenticated user's LinkedIn home feed
-- **Post Search**: Search posts/content globally by keyword (the "Posts" tab) with an optional recency filter
+- **Post Search**: Search posts/content globally by keyword (the "Posts" tab) with optional recency, content-type, and sort filters
 - **Compact References**: Return typed per-section links alongside readable text without shipping full-page markdown
+- **Session Status**: Report whether a session is stored and what this process is doing, without opening the browser or naming paths
 
 ## Quick Start
 

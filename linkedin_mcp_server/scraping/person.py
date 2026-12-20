@@ -294,6 +294,8 @@ class PersonScraper:
                         sections[section_name] = extracted.text
                         if extracted.references:
                             references[section_name] = extracted.references
+                        if extracted.error:
+                            section_errors[section_name] = extracted.error
                     elif extracted.text == RATE_LIMITED_SECTION_TEXT:
                         section_errors[section_name] = rate_limited_section_error()
                         # Stop rather than walk the remaining sections. Each one
@@ -506,6 +508,7 @@ class PersonScraper:
         network: list[str] | None = None,
         current_company: str | None = None,
         geo_urn: list[str] | None = None,
+        connection_of: str | None = None,
         max_pages: int = 1,
         tool_timeout: float = DEFAULT_TOOL_TIMEOUT_SECONDS,
     ) -> dict[str, Any]:
@@ -530,6 +533,9 @@ class PersonScraper:
                 ``references["about"]``.
             geo_urn: Optional numeric LinkedIn geo URN ids for the Locations
                 facet (e.g. ``["103644278"]`` for the United States).
+            connection_of: Optional profile id limiting results to that
+                member's connections. A vanity name raises
+                ``FilterValidationError``.
             max_pages: Result pages to load through ``&page=N`` (default 1).
                 A later page that adds no new ``person`` reference is past the
                 last result, so the walk stops there.
@@ -551,6 +557,7 @@ class PersonScraper:
             network=network,
             current_company=current_company,
             geo_urn=geo_urn,
+            connection_of=connection_of,
         )
 
         page_texts: list[str] = []

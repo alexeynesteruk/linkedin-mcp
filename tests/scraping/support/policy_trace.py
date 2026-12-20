@@ -560,6 +560,12 @@ def semantic_selector_id(selector: str) -> str:
         "[role='menu']": "profile_more_menu",
         "main li label[aria-label]": "conversation_rows",
         'main [role="textbox"][contenteditable="true"]': "post_comment_composer",
+        'li[data-occludable-job-id], [componentkey^="job-card-component-ref-"]': (
+            "job_search_cards"
+        ),
+        'main :is(a[href*="/jobs/view/"], [componentkey^="job-card-component-ref-"])': (
+            "job_tracker_cards"
+        ),
     }
     if selector in selectors:
         return selectors[selector]
@@ -597,6 +603,8 @@ def semantic_program_id(program: str) -> str:
     compact = " ".join(program.split())
     checks = (
         ("performance.timeOrigin", "document_origin"),
+        ("resolvedOptions().timeZone", "page_time_zone"),
+        ("settleMain", "settle_text_length"),
         ("linkedinMcpMore", "comment_thread_more"),
         ("innerText.length || 0", "comment_thread_length"),
         ("expandable-text-button", "invitation_expand_notes"),
@@ -612,6 +620,10 @@ def semantic_program_id(program: str) -> str:
         ("showAllUrls", "sidebar_profiles"),
         ("const opener = row.querySelector", "open_incoming_row_more"),
         ("thread_message_ready", "thread_message_ready"),
+        ("people_list_pager_click", "people_list_pager_click"),
+        ("people_list_pager", "people_list_pager"),
+        ("inbox_list_pager", "inbox_list_pager"),
+        ("inbox_list_state", "inbox_list_state"),
         ("hasInvite", "connection_action_signals"),
         ("expanded === 'false'", "open_more_button"),
         ("hasIncomingActionRow", "incoming_accept"),
@@ -628,8 +640,19 @@ def semantic_program_id(program: str) -> str:
         ("return candidates.length === 1", "message_confirmation_ready"),
         ("confirmations?.delete(arg.token)", "message_confirmation_dispose"),
         ("delete owner.__linkedinMcpComposer", "message_composer_dispose"),
+        ("names[0][0].setAttribute(mark", "thread_options"),
+        ("archiveItems[0].setAttribute(mark", "thread_menu_items"),
+        ("addedTotal: added.length", "thread_menu_survey"),
+        ("result.dismiss = dismiss.length", "job_search_card"),
+        ("menus.push(button)", "job_tracker_card"),
+        ("numbered.set(number,", "job_tracker_pager"),
+        ("items[0].setAttribute(mark", "job_tracker_menu_item"),
         ("return {ids: ids, scoped", "job_ids"),
         ("promoted.push(id)", "job_promoted_ids"),
+        ("control.bounded && (control.save", "job_save_ready"),
+        ("saved: saved.length", "job_save_control"),
+        ("signals.bounded && (signals.easy_apply", "job_apply_ready"),
+        ("descriptionHeadings, closedLines", "job_apply_signals"),
         ("const heading = document.querySelector('main h1')", "profile_display_name"),
         ("inbox_rows_settled", "inbox_rows_settled"),
         ("main li label[aria-label]", "conversation_thread_refs"),

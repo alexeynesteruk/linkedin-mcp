@@ -18,6 +18,7 @@ from linkedin_mcp_server.core.proxy_errors import (
 from linkedin_mcp_server.core.exceptions import (
     AccountRestrictedError,
     BrowserLostError,
+    InvalidAnswerError,
     InvalidReferenceError,
     AuthenticationError,
     ElementNotFoundError,
@@ -47,6 +48,7 @@ from linkedin_mcp_server.exceptions import (
     OwnerCannotAuthenticateError,
     SessionExpiredError,
 )
+from linkedin_mcp_server.core.throttle import throttle_evidence
 from linkedin_mcp_server.session_state import PeerSessionInPlaceError
 from linkedin_mcp_server.error_diagnostics import (
     build_issue_diagnostics,
@@ -88,6 +90,34 @@ def _raise_tool_error_with_diagnostics(
 
 
 def raise_tool_error(exception: Exception, context: str = "") -> NoReturn:
+    """Shape the failure, then say so when LinkedIn was throttling this call.
+
+    The evidence is appended rather than substituted: throttling explains why
+    a call failed, but the shaped message is what says which call and what it
+    was doing. An unclassified exception is re-raised for ``mask_error_details``
+    unless the record has something to say, in which case the diagnosis is a
+    ``ToolError`` that survives masking. The evidence raises nothing and
+    retries nothing.
+    """
+    try:
+        _shape_tool_error(exception, context=context)
+    except ToolError as shaped:
+        evidence = throttle_evidence()
+        if evidence is None or evidence in str(shaped):
+            raise
+        raise ToolError(f"{shaped}\n\n{evidence}") from (shaped.__cause__ or shaped)
+    except Exception as unclassified:
+        evidence = throttle_evidence()
+        if evidence is None:
+            raise
+        logger.warning(
+            "Masked failure%s arrived while LinkedIn was throttling",
+            f" in {context}" if context else "",
+        )
+        raise ToolError(evidence) from unclassified
+
+
+def _shape_tool_error(exception: Exception, context: str = "") -> NoReturn:
     """
     Raise a ToolError for known LinkedIn exceptions, or re-raise unknown ones.
 
@@ -319,6 +349,10 @@ def raise_tool_error(exception: Exception, context: str = "") -> NoReturn:
     # issue template appended to it buries the correction it already names.
     elif isinstance(exception, InvalidReferenceError):
         logger.info("Invalid reference%s: %s", ctx, _log_detail(exception))
+        raise ToolError(str(exception)) from exception
+
+    elif isinstance(exception, InvalidAnswerError):
+        logger.info("Invalid answer%s: %s", ctx, _log_detail(exception))
         raise ToolError(str(exception)) from exception
 
     elif isinstance(exception, (LinkedInScraperException, LinkedInMCPError)):

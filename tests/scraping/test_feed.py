@@ -86,6 +86,7 @@ class TestFeedListenerLifecycle:
             num_posts: int,
             captured_urls: list[str],
             pending_reads: list[asyncio.Task[None]],
+            max_scrolls: int | None = None,
         ) -> ExtractedSection:
             assert url == "https://www.linkedin.com/feed/"
             assert num_posts == 3
@@ -118,6 +119,7 @@ class TestFeedListenerLifecycle:
             num_posts: int,
             captured_urls: list[str],
             pending_reads: list[asyncio.Task[None]],
+            max_scrolls: int | None = None,
         ) -> ExtractedSection:
             task = asyncio.create_task(failing_read())
             await asyncio.wait({task})
@@ -163,7 +165,9 @@ class TestExtractFeedFailures:
 
     @staticmethod
     def _once_raising(error: Exception):
-        async def _extract_feed_once(num_posts: int) -> ExtractedSection:
+        async def _extract_feed_once(
+            num_posts: int, max_scrolls: int | None = None
+        ) -> ExtractedSection:
             raise error
 
         return _extract_feed_once
@@ -873,7 +877,9 @@ class TestFeedToolDeadline:
 
         reads: list[asyncio.Task[None]] = []
 
-        async def extract_feed(num_posts: int = 1) -> ExtractedSection:
+        async def extract_feed(
+            num_posts: int = 1, max_scrolls: int | None = None
+        ) -> ExtractedSection:
             started = asyncio.Event()
 
             async def read() -> None:

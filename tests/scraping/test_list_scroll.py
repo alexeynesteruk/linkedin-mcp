@@ -107,7 +107,7 @@ def _reads(*windows: tuple[int, int]) -> AsyncMock:
     return AsyncMock(side_effect=read)
 
 
-async def _run(page: MagicMock, read: AsyncMock, rounds: int | None = None) -> dict:
+async def _run(page: MagicMock, read: AsyncMock, rounds: int | None = None):
     with patch.object(ScrapingSession, "delay", new_callable=AsyncMock):
         return await scroll_list_collecting(ScrapingSession(page), read, rounds)
 
@@ -115,9 +115,10 @@ async def _run(page: MagicMock, read: AsyncMock, rounds: int | None = None) -> d
 async def test_a_virtualized_list_is_collected_whole():
     page = _page()
 
-    merged = await _run(page, _reads((0, 10), (6, 18), (15, 30), (25, 30)))
+    collected = await _run(page, _reads((0, 10), (6, 18), (15, 30), (25, 30)))
 
-    assert merged["text"].split("\n") == HEADER + _items(0, 30) + SIDEBAR
+    assert collected.snapshot["text"].split("\n") == HEADER + _items(0, 30) + SIDEBAR
+    assert collected.complete is True
     page.mouse.move.assert_awaited_once_with(500, 300)
 
 
@@ -135,8 +136,9 @@ async def test_the_round_budget_bounds_a_list_that_keeps_growing():
     windows = [(i, i + 5) for i in range(0, 400, 3)]
     read = _reads(*windows)
 
-    await _run(_page(), read, 7)
+    collected = await _run(_page(), read, 7)
     assert read.await_count == 8
+    assert collected.complete is False
 
     read = _reads(*windows)
     await _run(_page(), read)
@@ -147,9 +149,10 @@ async def test_a_failed_scroll_keeps_what_was_read():
     page = _page()
     page.evaluate = AsyncMock(side_effect=RuntimeError("context destroyed"))
 
-    merged = await _run(page, _reads((0, 4)), 5)
+    collected = await _run(page, _reads((0, 4)), 5)
 
-    assert merged["text"].split("\n") == HEADER + _items(0, 4) + SIDEBAR
+    assert collected.snapshot["text"].split("\n") == HEADER + _items(0, 4) + SIDEBAR
+    assert collected.complete is False
 
 
 async def test_a_dead_mouse_still_scrolls_the_element():
