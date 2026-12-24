@@ -122,10 +122,9 @@ Use `$env:USERPROFILE\.linkedin-mcp` when constructing the host path outside JSO
 > **Note:** For bearer authentication set `LINKEDIN_HTTP_TOKEN` in the container
 > and send `Authorization: Bearer <token>`. Blank tokens prevent startup. Direct
 > HTTP allows unauthenticated access by default. The CDP image requires a token.
-> Publish to loopback: `-p 127.0.0.1:8080:8080` together with
-> `--host 0.0.0.0`. The wildcard host is required for the server to be reachable
-> inside the container at all; the `127.0.0.1:` prefix on `-p` is what keeps it
-> off your network. Without that prefix Docker publishes on every interface.
+> For a bridged container, publish to loopback with `-p 127.0.0.1:8080:8080`
+> and listen on `--host 0.0.0.0` inside the container. With host networking,
+> bind the server directly to `127.0.0.1` and omit `-p`.
 > Only expose it more widely behind something that authenticates.
 >
 > **Note:** Only one process uses the browser at a time; others wait briefly
@@ -133,6 +132,13 @@ Use `$env:USERPROFILE\.linkedin-mcp` when constructing the host path outside JSO
 > between the host and a container sharing the mounted `~/.linkedin-mcp`
 > directory, so do not run `--login` or `--logout` on the host while a
 > container is running.
+
+The fork's `Dockerfile.cdp` image needs an existing Chrome instance reachable
+on loopback from the container. Keep the debugging port private. The image
+uses the signed-in browser profile and opens its own tab. A successful
+`linkedin_health` call checks configuration only. See the
+[shared Chrome verification guide](https://github.com/alexeynesteruk/linkedin-mcp/blob/main/docs/shared-chrome.md)
+before troubleshooting a login.
 
 ## Environment Variables
 

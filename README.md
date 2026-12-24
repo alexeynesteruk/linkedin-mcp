@@ -182,7 +182,7 @@ AI agent? Get a quick confirmation from the user before enabling automatic updat
 - `--chrome-path PATH` - Path to a Chrome/Chromium executable. Ignored when attaching over CDP.
 - `--attach-cdp` - Drive a Chrome that is already running, instead of launching Patchright. Default endpoint is `http://127.0.0.1:9322`, the Mac tunnel to web-headed's agent-chrome (`LINKEDIN_CDP_URL` or `--cdp-url` overrides it; the host must be loopback). Opens a new tab in that Chrome and uses the LinkedIn session already there. If LinkedIn is not signed in, the server stops and tells you to log in once in that Chrome (web-headed noVNC at `http://localhost:6080/vnc.html?autoconnect=1&resize=scale`). It does not launch a second browser and does not import cookies from the Mac keychain. Omit the flag and the local Patchright profile (`~/.linkedin-mcp/profile`) works as before. The LinkedIn server itself still runs on this machine; only the browser is the existing agent-chrome.
 
-With `--attach-cdp`, `linkedin_health` reports configuration readiness. The local profile and cookie flags can be false even when Chrome is signed in. If a tool times out connecting to Chrome, check the CDP connection and look for unresponsive tabs in the shared browser. Patchright waits for existing tabs before opening its own. Resolve any stalled tab with its owner, then verify with a read-only tool. No login check runs until attachment succeeds.
+With `--attach-cdp`, local profile and cookie flags can be false even when Chrome is signed in. See [Verify a shared Chrome connection](docs/shared-chrome.md) for the checks that distinguish MCP readiness, browser attachment and LinkedIn sign-in.
 
 **Other:**
 
