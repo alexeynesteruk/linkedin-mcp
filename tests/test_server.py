@@ -695,18 +695,11 @@ class TestProxyRole:
             _THE_OWNER_IS_GONE
         ]
 
-    @pytest.mark.parametrize(
-        ("mode", "says"),
-        [
-            ("legacy", "something unrelated broke"),
-            ("auto", "Internal server error"),
-        ],
-        ids=["handshake era", "2026-07-28 era"],
-    )
+    @_BOTH_ERAS
     async def test_a_failure_that_is_not_the_owners_is_not_called_one(
         self,
         mode: str,
-        says: str,
+        protocol: str,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
     ):
@@ -725,10 +718,11 @@ class TestProxyRole:
         proxy = create_mcp_server(role=ServerRole.PROXY, proxy_backend=backend)
 
         async with Client(proxy, mode=mode) as client:
+            assert client.protocol_version == protocol
             with pytest.raises(Exception) as failed:
                 await client.list_tools()
 
-        assert str(failed.value) == says
+        assert str(failed.value) == "Internal server error"
 
     async def test_the_update_notice_still_reaches_a_forwarded_result(
         self, monkeypatch: pytest.MonkeyPatch

@@ -21,13 +21,16 @@ import logging
 import math
 import re
 import time
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, urlsplit
 
 import anyio
 from patchright.async_api import Locator
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from linkedin_mcp_server.config import get_config
+from linkedin_mcp_server.config.schema import configured_cdp_url
 from linkedin_mcp_server.core.browser_loss import raise_if_browser_lost
+from linkedin_mcp_server.core.destination import is_linkedin_landing, linkedin_element
 from linkedin_mcp_server.core.exceptions import (
     InvalidAnswerError,
     LinkedInScraperException,
@@ -1555,6 +1558,17 @@ def plan_easy_apply_answer(
             )
         return [EasyApplyEdit(control_id, "select", answer)]
     if kind == "file":
+        # The path belongs to the server. Refuse before even checking whether
+        # it exists, including for a rehearsal that never clicks Submit.
+        config = get_config()
+        if config.server.transport != "stdio" or configured_cdp_url(config.browser):
+            raise InvalidAnswerError(
+                easy_apply_answer_refused(
+                    field,
+                    "File uploads require local stdio with a managed browser. "
+                    "Choose a résumé already on LinkedIn instead.",
+                )
+            )
         path = Path(answer).expanduser()
         if not path.is_file():
             raise InvalidAnswerError(
@@ -1796,15 +1810,24 @@ class JobPageReader:
         except asyncio.CancelledError:
             # A cancel can land between the click on Easy Apply and the dialog
             # rendering, and the click goes on without the task that sent it.
-            await self._close_easy_apply(opening=True)
+            await self._close_easy_apply(job_id, opening=True)
             raise
         except Exception as e:
             raise_if_browser_lost(e)
-            if not await self._close_easy_apply():
+            if not await self._close_easy_apply(job_id):
                 raise EasyApplyDraftLeftError(EASY_APPLY_DRAFT_LEFT) from e
             raise
-        discarded = await self._close_easy_apply()
+        discarded = await self._close_easy_apply(job_id)
         return EasyApplyFormRead("easy_apply", tuple(steps), complete, discarded)
+
+    async def _click_posting_control(
+        self, job_id: str, control: Locator, timeout: float
+    ) -> None:
+        # Resolve before checking the route. A locator can otherwise follow a
+        # redirect and click a replacement form while waiting for the control.
+        async with linkedin_element(control, timeout=timeout) as element:
+            await self._require_posting(job_id)
+            await element.click(timeout=timeout)
 
     async def _open_easy_apply(self, job_id: str, text: JobApplyTextTable) -> None:
         """Click this posting's Easy Apply and wait for its dialog.
@@ -1816,7 +1839,7 @@ class JobPageReader:
         page = self._session.page
         route = page.locator(f'main a[href*="/jobs/view/{job_id}/apply"]')
         if await route.count():
-            await route.first.click(timeout=5000)
+            await self._click_posting_control(job_id, route.first, 5000)
         else:
             opts = {
                 "easyApplyLabel": text.easy_apply_label,
@@ -1824,8 +1847,8 @@ class JobPageReader:
             }
             if not await page.evaluate(MARK_EASY_APPLY_JS, opts):
                 raise RuntimeError("The Easy Apply control is gone from the posting")
-            await page.locator(f"main button[{EASY_APPLY_MARK}]").first.click(
-                timeout=5000
+            await self._click_posting_control(
+                job_id, page.locator(f"main button[{EASY_APPLY_MARK}]").first, 5000
             )
         try:
             await page.wait_for_function(
@@ -1834,7 +1857,7 @@ class JobPageReader:
         except PlaywrightTimeoutError:
             raise RuntimeError("The Easy Apply dialog did not open") from None
 
-    async def _click_easy_apply_next(self, step: dict[str, Any]) -> None:
+    async def _click_easy_apply_next(self, job_id: str, step: dict[str, Any]) -> None:
         """Move the dialog on from ``step``, which has a step after it.
 
         The old dialog's Next is found by its attribute: a one-step form holds
@@ -1844,14 +1867,13 @@ class JobPageReader:
         """
         page = self._session.page
         if not step.get("redesigned"):
-            await page.locator(EASY_APPLY_NEXT_SELECTOR).click(timeout=5000)
-            return
-        await self._dismiss_easy_apply_toasts()
-        await (
-            page.locator(EASY_APPLY_REDESIGNED_DIALOG)
-            .locator("footer button")
-            .last.click(timeout=5000)
-        )
+            control = page.locator(EASY_APPLY_NEXT_SELECTOR)
+        else:
+            await self._dismiss_easy_apply_toasts()
+            control = (
+                page.locator(EASY_APPLY_REDESIGNED_DIALOG).locator("footer button").last
+            )
+        await self._click_posting_control(job_id, control, 5000)
 
     async def _dismiss_easy_apply_toasts(self) -> None:
         """Close the redesigned dialog's notifications.
@@ -1875,6 +1897,7 @@ class JobPageReader:
 
         step = await self._read_easy_apply_step(None)
         while True:
+            await self._require_posting(job_id)
             # Nothing has been asked of this step yet, so nothing on it is an
             # answer to a click.
             steps.append(_public_step(_unrefused_step(step)))
@@ -1883,7 +1906,7 @@ class JobPageReader:
             if len(steps) >= _EASY_APPLY_MAX_STEPS:
                 return False
             # The only control ever clicked in the dialog.
-            await self._click_easy_apply_next(step)
+            await self._click_easy_apply_next(job_id, step)
             after = await self._read_easy_apply_step(step)
             if after["signature"] == step["signature"]:
                 # Refused: the same step, now carrying LinkedIn's errors.
@@ -1935,11 +1958,11 @@ class JobPageReader:
         except asyncio.CancelledError:
             # As in `read_easy_apply_form`. Answers already typed stay saved to
             # the account either way; the draft holding them does not.
-            await self._close_easy_apply(opening=True)
+            await self._close_easy_apply(job_id, opening=True)
             raise
         except Exception as e:
             raise_if_browser_lost(e)
-            if not await self._close_easy_apply():
+            if not await self._close_easy_apply(job_id):
                 raise EasyApplyDraftLeftError(EASY_APPLY_DRAFT_LEFT) from e
             raise
         return EasyApplySubmitRead(
@@ -1949,7 +1972,9 @@ class JobPageReader:
             submitted=outcome.submitted,
             follow=outcome.follow,
             # A sent application leaves no dialog and no draft to discard.
-            discarded=True if outcome.submitted else await self._close_easy_apply(),
+            discarded=True
+            if outcome.submitted
+            else await self._close_easy_apply(job_id),
             confirmation=outcome.confirmation,
         )
 
@@ -1969,7 +1994,10 @@ class JobPageReader:
         used: set[str] = set()
         step = await self._read_easy_apply_step(None)
         while True:
-            answered, uploaded = await self._answer_easy_apply_step(step, answers)
+            await self._require_posting(job_id)
+            answered, uploaded = await self._answer_easy_apply_step(
+                job_id, step, answers
+            )
             if answered:
                 # Read again rather than reason about what was typed.
                 step = (
@@ -1978,6 +2006,7 @@ class JobPageReader:
                     else await self._read_easy_apply_step(None)
                 )
                 used |= answered
+            await self._require_posting(job_id)
             missing = _unanswered_required(step, answered)
             if missing:
                 raise InvalidAnswerError(easy_apply_required_unanswered_error(missing))
@@ -1988,7 +2017,7 @@ class JobPageReader:
                 break
             if len(steps) >= _EASY_APPLY_MAX_STEPS:
                 return _WalkOutcome(complete=False)
-            await self._click_easy_apply_next(step)
+            await self._click_easy_apply_next(job_id, step)
             after = await self._read_easy_apply_step(step)
             if _step_identity(after) == _step_identity(step):
                 # Refused, or standing still and saying nothing about why. A
@@ -2010,7 +2039,7 @@ class JobPageReader:
         follow = await self._set_follow_company(follow_company)
         if not confirm_submit:
             return _WalkOutcome(complete=True, follow=follow)
-        confirmation = await self._click_easy_apply_submit(text, step)
+        confirmation = await self._click_easy_apply_submit(job_id, text, step)
         return _WalkOutcome(
             complete=True, submitted=True, follow=follow, confirmation=confirmation
         )
@@ -2125,7 +2154,7 @@ class JobPageReader:
             await control.check(timeout=timeout)
 
     async def _click_easy_apply_submit(
-        self, text: JobApplyTextTable, step: dict[str, Any]
+        self, job_id: str, text: JobApplyTextTable, step: dict[str, Any]
     ) -> str:
         """Send the application from ``step``, the last one; answers with what
         LinkedIn showed afterwards.
@@ -2145,10 +2174,12 @@ class JobPageReader:
             if not _reaches_submit(step):
                 raise RuntimeError(EASY_APPLY_SUBMIT_UNKNOWN)
             await self._dismiss_easy_apply_toasts()
-            submit = page.locator(EASY_APPLY_REDESIGNED_DIALOG).locator("footer button")
-            await submit.last.click(timeout=timeout)
+            submit = (
+                page.locator(EASY_APPLY_REDESIGNED_DIALOG).locator("footer button").last
+            )
         else:
-            await page.locator(EASY_APPLY_SUBMIT_SELECTOR).first.click(timeout=timeout)
+            submit = page.locator(EASY_APPLY_SUBMIT_SELECTOR).first
+        await self._click_posting_control(job_id, submit, timeout)
         try:
             await page.wait_for_function(
                 EASY_APPLY_CLOSED_JS, timeout=_EASY_APPLY_SUBMIT_TIMEOUT * 1000
@@ -2202,7 +2233,7 @@ class JobPageReader:
             await self._session.delay(_APPLY_POLL)
 
     async def _answer_easy_apply_step(
-        self, step: dict[str, Any], answers: Mapping[str, EasyApplyAnswer]
+        self, job_id: str, step: dict[str, Any], answers: Mapping[str, EasyApplyAnswer]
     ) -> tuple[set[str], set[str]]:
         """Fill ``step`` from ``answers``; answers the labels it took, and the
         names of any files it uploaded.
@@ -2226,6 +2257,7 @@ class JobPageReader:
             for control_id in field.get("ids") or []
         }
         for edit in edits:
+            await self._require_posting(job_id)
             control = page.locator(easy_apply_control_selector(edit.control_id)).first
             timeout = _EASY_APPLY_SET_TIMEOUT * 1000
             if edit.action == "fill":
@@ -2254,13 +2286,17 @@ class JobPageReader:
                     f"{EASY_APPLY_REDESIGNED_DIALOG} button[{EASY_APPLY_UPLOAD_MARK}]"
                 )
                 async with page.expect_file_chooser(timeout=timeout) as chooser:
-                    await button.first.click(timeout=timeout)
-                await (await chooser.value).set_files(edit.value, timeout=timeout)
+                    await self._click_posting_control(job_id, button.first, timeout)
+                upload = await chooser.value
+                await self._require_posting(job_id)
+                await upload.set_files(edit.value, timeout=timeout)
             else:
                 # The one control set while invisible: LinkedIn hides the file
                 # input behind an upload button, and an upload is the one thing
                 # a locator does without the element being shown.
-                await control.set_input_files(edit.value, timeout=timeout)
+                async with linkedin_element(control, timeout=timeout) as file_input:
+                    await self._require_posting(job_id)
+                    await file_input.set_input_files(edit.value, timeout=timeout)
         return used, {
             Path(edit.value).name for edit in edits if edit.action == "upload"
         }
@@ -2448,7 +2484,7 @@ class JobPageReader:
             last = step
             await self._session.delay(_APPLY_POLL)
 
-    async def _close_easy_apply(self, *, opening: bool = False) -> bool:
+    async def _close_easy_apply(self, job_id: str, *, opening: bool = False) -> bool:
         """Discard the dialog however the walk ended; True once it is gone.
 
         The discard runs as a task of its own, so a cancel cannot end it with
@@ -2465,7 +2501,7 @@ class JobPageReader:
         for a walk cancelled after its click on Easy Apply was sent.
         """
         grace = _EASY_APPLY_DISCARD_TIMEOUT if opening else 0.0
-        close = asyncio.ensure_future(self._discard_easy_apply(grace))
+        close = asyncio.ensure_future(self._discard_easy_apply(job_id, grace))
         cancel: asyncio.CancelledError | None = None
         until = time.monotonic() + _EASY_APPLY_CLOSE_GRACE
         with anyio.CancelScope(shield=True):
@@ -2490,7 +2526,9 @@ class JobPageReader:
         await anyio.lowlevel.checkpoint()
         return discarded
 
-    async def _discard_easy_apply(self, opening_grace: float = 0.0) -> bool:
+    async def _discard_easy_apply(
+        self, job_id: str, opening_grace: float = 0.0
+    ) -> bool:
         """Close the Easy Apply dialog and discard its draft; True once it is gone.
 
         Escape rather than the dialog's close button, which other dialogs carry
@@ -2500,6 +2538,9 @@ class JobPageReader:
         """
         page = self._session.page
         try:
+            # A replacement page can hold another posting's draft.
+            if not self._on_posting(job_id):
+                return False
             if not await page.evaluate(EASY_APPLY_OPEN_JS):
                 if not opening_grace:
                     return True
@@ -2509,10 +2550,16 @@ class JobPageReader:
                     )
                 except PlaywrightTimeoutError:
                     return True
+            if not self._on_posting(job_id):
+                return False
             await page.keyboard.press("Escape")
+            if not self._on_posting(job_id):
+                return False
             with suppress(PlaywrightTimeoutError):
-                await page.locator(EASY_APPLY_DISCARD_SELECTOR).first.click(
-                    timeout=_EASY_APPLY_DISCARD_TIMEOUT * 1000
+                await self._click_posting_control(
+                    job_id,
+                    page.locator(EASY_APPLY_DISCARD_SELECTOR).first,
+                    _EASY_APPLY_DISCARD_TIMEOUT * 1000,
                 )
             await page.wait_for_function(
                 EASY_APPLY_CLOSED_JS, timeout=_EASY_APPLY_DISCARD_TIMEOUT * 1000
@@ -2549,7 +2596,10 @@ class JobPageReader:
         except PlaywrightTimeoutError:
             logger.debug("No apply control or posting state rendered on %s", url)
 
+        # Button-based Apply controls carry no job ID of their own.
+        await self._require_posting(job_id)
         signals = await self._session.page.evaluate(APPLY_SIGNALS_JS, opts)
+        await self._require_posting(job_id)
         # Both states before any control, so a posting in either never reads
         # as open.
         if signals and signals["applied"]:
@@ -3087,11 +3137,19 @@ class JobPageReader:
         """
         await self._navigator._navigate_to_page(job_view_url(job_id, "/"))
         await self._session.check_rate_limit()
-        page = self._session.page
-        if job_id_from_path(route(page.url)[1]) != job_id:
-            await self._navigator._raise_if_auth_barrier(page.url)
+        await self._require_posting(job_id)
+
+    def _on_posting(self, job_id: str) -> bool:
+        url = self._session.page.url
+        return (
+            is_linkedin_landing(url) and job_id_from_path(urlsplit(url).path) == job_id
+        )
+
+    async def _require_posting(self, job_id: str) -> None:
+        if not self._on_posting(job_id):
+            await self._navigator._raise_if_auth_barrier(self._session.page.url)
             raise LinkedInScraperException(
-                f"The navigation to job {job_id}'s posting ended on {page.url}"
+                f"The navigation to job {job_id}'s posting ended on another page."
             )
 
     async def _find_save_control(self, text: JobSaveTextTable) -> dict[str, Any]:

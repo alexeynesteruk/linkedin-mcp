@@ -362,6 +362,7 @@ class TestEveryReaderFencesOnce:
             ),
             _read_returns(INJECTED),
         ):
+            mock_page.url = "https://www.linkedin.com/messaging/thread/abc123/"
             result = await reader.get_conversation(thread_id="abc123")
         _assert_fenced_once(result["sections"]["conversation"])
 

@@ -62,8 +62,8 @@ def register_feed_tools(
               ``/feed/update/<urn>/`` (DOM-anchor-derived) or
               ``/posts/<slug>`` (SDUI-derived) shape — both are valid
               LinkedIn permalinks.
-            - section_errors: present when the feed is rate-limited or
-              extraction fails.
+            - section_errors: present when the feed is rate-limited, extraction
+              fails or the scroll time budget expires before the target.
 
             Truncated posts are not auto-expanded; full text for any post
             is reachable via its permalink in references["feed"]. The LLM
@@ -91,7 +91,7 @@ def register_feed_tools(
                 sections["feed"] = extracted.text
                 if extracted.references:
                     references["feed"] = extracted.references
-            elif extracted.text == RATE_LIMITED_SECTION_TEXT:
+            if extracted.text == RATE_LIMITED_SECTION_TEXT:
                 section_errors["feed"] = rate_limited_section_error()
             elif extracted.error:
                 section_errors["feed"] = extracted.error
@@ -170,3 +170,47 @@ def register_feed_tools(
                 raise_tool_error(relogin_exc, "get_post_comments")
         except Exception as e:
             raise_tool_error(e, "get_post_comments")
+
+    @mcp.tool(
+        timeout=tool_timeout,
+        title="Get Notifications",
+        annotations={
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "openWorldHint": True,
+        },
+        tags={"feed", "notifications", "scraping"},
+    )
+    async def get_notifications(
+        ctx: Context,
+        max_scrolls: Annotated[int, Field(ge=1, le=12)] = 4,
+    ) -> dict[str, Any]:
+        """Read recent notifications for the signed-in LinkedIn member.
+
+        Opening the notifications page may clear the unread badge. This tool
+        does not open individual notifications or click their action buttons.
+
+        Args:
+            ctx: FastMCP context for progress reporting
+            max_scrolls: Maximum scrolls through the list (1-12, default 4).
+
+        Returns:
+            The page URL, sections["notifications"] as text, and optional
+            references["notifications"] with links from the list. Check
+            section_errors["notifications"] for partial or failed reads.
+        """
+        try:
+            extractor = await get_ready_extractor(ctx, tool_name="get_notifications")
+            await ctx.report_progress(
+                progress=0, total=100, message="Loading notifications"
+            )
+            result = await extractor.get_notifications(max_scrolls=max_scrolls)
+            await ctx.report_progress(progress=100, total=100, message="Complete")
+            return result
+        except AuthenticationError as e:
+            try:
+                await handle_auth_error(e, ctx)
+            except Exception as relogin_exc:
+                raise_tool_error(relogin_exc, "get_notifications")
+        except Exception as e:
+            raise_tool_error(e, "get_notifications")

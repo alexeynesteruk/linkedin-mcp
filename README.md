@@ -56,7 +56,7 @@ Use code <strong>FOUNDING20</strong> for 20% off your first year <a href="https:
 | Tool | Description |
 |------|-------------|
 | `get_person_profile` | Read profile sections such as experience, education, skills, projects, volunteering and posts. |
-| `get_my_profile` | Read your own profile using the same selectable sections. |
+| `get_my_profile` | Read your own profile using the same selectable sections. If LinkedIn leaves the profile name unresolved, extra sections report errors. |
 | `get_my_analytics` | Read your own analytics dashboards: content, audience, top posts, profile views and search appearances, with an optional time range. |
 | `connect_with_person` | Send or accept a connection request. Omit the note or pass `""` to proceed without one. The tool rejects whitespace-only notes and disallowed control characters before opening the profile. A note the invite dialog cannot hold whole (200 characters without Premium, 300 with) returns `note_too_long` with the limit, and a profile that only accepts an invitation with a note returns `note_required`; nothing is sent in either case. |
 | `get_sidebar_profiles` | Find recommended profile links in a person's sidebar. |
@@ -72,18 +72,19 @@ Use code <strong>FOUNDING20</strong> for 20% off your first year <a href="https:
 | `get_company_posts` | Read recent posts published on a company's LinkedIn page. `max_scrolls` (1-50) bounds how far the posts list is scrolled. |
 | `search_companies` | Find LinkedIn company profiles matching a keyword search. |
 | `get_company_employees` | List company employees, optionally filtered by keyword. `max_scrolls` (1-20, default 5) bounds people-list pager clicks; `section_errors.employees` reports an incomplete list. |
-| `search_jobs` | Find LinkedIn job postings by keyword and location. `start` continues from a previous `pagination.next_offset`. `dismiss_ids` dismisses listed jobs from later searches. Optional `output_path`/`output_mode` save the result under `~/.linkedin-mcp/exports`. |
+| `search_jobs` | Find jobs by keyword and location. A numeric LinkedIn location ID is sent as `geoId`. `start` continues from a previous `pagination.next_offset`. `dismiss_ids` dismisses listed jobs from later searches. Optional `output_path`/`output_mode` save the result under `~/.linkedin-mcp/exports`. |
 | `get_saved_jobs` | List jobs on one job-tracker tab (`stage`: saved, in_progress, applied, archived). Optional `output_path`/`output_mode` save the result under `~/.linkedin-mcp/exports`. |
 | `get_job_apply_url` | Read how a posting takes applications, and the employer's link for an external posting. |
-| `get_easy_apply_form` | Read an Easy Apply form without answering it. |
-| `submit_easy_apply` | Answer an Easy Apply form, and send it only when `confirm_submit` is true. |
+| `get_easy_apply_form` | Read an Easy Apply form without answering it. Closing it discards the draft, including any resumed draft. |
+| `submit_easy_apply` | Answer an Easy Apply form, and send it only when `confirm_submit` is true. A preview discards the draft but LinkedIn may retain answers. HTTP and attached Chrome sessions require an existing résumé on LinkedIn for file fields. |
 | `save_job` | Save a job posting. |
 | `unsave_job` | Remove a job from saved jobs. |
 | `archive_job` | Move a tracked job to the archived tab. |
 | `dismiss_job` | Dismiss a job from later searches. LinkedIn offers no undo. |
 | `search_people` | Search by keyword, location, connection degree or company; `geo_urn` applies LinkedIn's Locations facet, `connection_of` limits results to one member's connections, and `max_pages` walks up to 10 result pages. |
 | `get_job_details` | Read a job by ID, posting URL, or a LinkedIn search or collection link with one selected job (`currentJobId`). Optional `output_path`/`output_mode` save the result under `~/.linkedin-mcp/exports`. |
-| `get_feed` | Read recent home-feed posts, with links in `references`. `max_scrolls` (1-12) bounds how far the feed is scrolled. |
+| `get_feed` | Read recent home-feed posts, with links in `references`. `max_scrolls` (1-12) bounds how far the feed is scrolled. Check `section_errors.feed` for partial results. |
+| `get_notifications` | Read recent notifications and links. `max_scrolls` ranges from 1 to 12 and defaults to 4. Opening the list may clear the unread badge. |
 | `get_post_comments` | Read one post permalink with its paginated comment thread and replies. |
 | `search_posts` | Search posts by keyword with optional recency, `content_type` and `sort_by` filters; `references` contains unordered candidate post links. |
 | `close_session` | Close the active browser session and release its resources. |
@@ -180,6 +181,8 @@ AI agent? Get a quick confirmation from the user before enabling automatic updat
 - `--no-headless` - Show the browser window (useful for debugging)
 - `--chrome-path PATH` - Path to a Chrome/Chromium executable. Ignored when attaching over CDP.
 - `--attach-cdp` - Drive a Chrome that is already running, instead of launching Patchright. Default endpoint is `http://127.0.0.1:9322`, the Mac tunnel to web-headed's agent-chrome (`LINKEDIN_CDP_URL` or `--cdp-url` overrides it; the host must be loopback). Opens a new tab in that Chrome and uses the LinkedIn session already there. If LinkedIn is not signed in, the server stops and tells you to log in once in that Chrome (web-headed noVNC at `http://localhost:6080/vnc.html?autoconnect=1&resize=scale`). It does not launch a second browser and does not import cookies from the Mac keychain. Omit the flag and the local Patchright profile (`~/.linkedin-mcp/profile`) works as before. The LinkedIn server itself still runs on this machine; only the browser is the existing agent-chrome.
+
+With `--attach-cdp`, `linkedin_health` reports configuration readiness. The local profile and cookie flags can be false even when Chrome is signed in. If a tool times out connecting to Chrome, check the CDP connection and look for unresponsive tabs in the shared browser. Patchright waits for existing tabs before opening its own. Resolve any stalled tab with its owner, then verify with a read-only tool. No login check runs until attachment succeeds.
 
 **Other:**
 
@@ -577,7 +580,7 @@ makes the server reachable *inside* the container: a process bound to
 `127.0.0.1` in there cannot be reached through a published port at all. The
 `127.0.0.1:` in front of `-p` is what limits it *outside*, to this machine.
 Drop that prefix and Docker publishes on every interface, which puts an
-endpoint with no authentication on your network. The server cannot tell the two
+network endpoint that defaults to unauthenticated access. The server cannot tell the two
 apart, so it warns either way.
 
 Loopback publishing limits this to the machine, not to the container. Other
@@ -601,9 +604,11 @@ serve it under:
 FASTMCP_HTTP_ALLOWED_HOSTS='["mcp.example"]'
 ```
 
-That permits exactly that name and keeps refusing everything else. The endpoint
-still has no authentication, so anything reachable beyond your own machine
-belongs behind something that provides it.
+The host list limits which names clients can use. To require bearer authentication,
+set `LINKEDIN_HTTP_TOKEN` in the server environment and send the matching
+`Authorization: Bearer <token>` header with each request. A blank token prevents
+startup. The direct HTTP server allows unauthenticated access when the variable
+is absent. The CDP container requires a token. Use TLS for remote access.
 
 **Test with mcp inspector:**
 

@@ -95,6 +95,21 @@ class TestBuildReferences:
 
         assert references == []
 
+    def test_malformed_links_do_not_lose_other_references_or_change_targets(self):
+        references = build_references(
+            [
+                {
+                    "href": "https://www.linkedin.com/redir/redirect/?url=https%3A%2F%2F%5Bbroken"
+                },
+                {"href": "https://example.org:65536/"},
+                {"href": "https://user:password@example.org/"},
+                {"href": "https://www.linkedin.com/jobs/view/123;other"},
+                {"href": "https://www.linkedin.com/jobs/view/456/"},
+            ],
+            "jobs",
+        )
+        assert [ref["url"] for ref in references] == ["/jobs/view/456/"]
+
     def test_unwraps_redirect_and_drops_junk(self):
         references = build_references(
             [

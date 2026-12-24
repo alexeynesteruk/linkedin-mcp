@@ -18,6 +18,7 @@ from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 from linkedin_mcp_server.core.exceptions import (
     AuthenticationError,
     InvalidAnswerError,
+    LinkedInScraperException,
 )
 from linkedin_mcp_server.scraping import job_pages as job_pages_module
 from linkedin_mcp_server.scraping.content import PageContentReader
@@ -1496,6 +1497,32 @@ class TestExtractJobIds:
 class TestReadEasyApplyForm:
     URL = "https://www.linkedin.com/jobs/view/123/"
 
+    @pytest.fixture(autouse=True)
+    def _posting(self, mock_page):
+        mock_page.url = self.URL
+
+    async def test_redirected_job_cannot_supply_an_apply_control(self, mock_page):
+        reader = _reader(mock_page)
+        navigate(mock_page, "https://www.linkedin.com/jobs/view/999/")
+        mock_page.evaluate = AsyncMock(
+            return_value={"applied": False, "closed": False, "easy_apply": True}
+        )
+        with (
+            patch.object(PageNavigator, "_navigate_to_page", new_callable=AsyncMock),
+            patch.object(
+                PageNavigator, "_raise_if_auth_barrier", new_callable=AsyncMock
+            ),
+            patch.object(ScrapingSession, "check_rate_limit", new_callable=AsyncMock),
+            patch.object(
+                reader, "_walk_easy_apply_answers", new_callable=AsyncMock
+            ) as walk,
+            pytest.raises(LinkedInScraperException, match="job 123"),
+        ):
+            await reader.submit_easy_apply(
+                self.URL, "123", JOB_APPLY_EN_US, {}, confirm_submit=True
+            )
+        walk.assert_not_awaited()
+
     async def test_a_failed_walk_that_leaves_a_draft_raises_its_own_type(
         self, mock_page
     ):
@@ -1538,7 +1565,7 @@ class TestReadEasyApplyForm:
             await asyncio.sleep(10)
             return True
 
-        async def discard(_grace: float) -> bool:
+        async def discard(_job_id: str, _grace: float) -> bool:
             await asyncio.sleep(0.5)
             discarded.set()
             return True
@@ -1651,6 +1678,7 @@ class TestAnswerEasyApplyStep:
     @staticmethod
     def _dialog(mock_page) -> list[tuple[str, str, str]]:
         """Route locators to per-control doubles that record what reached them."""
+        mock_page.url = "https://www.linkedin.com/jobs/view/123/"
         done: list[tuple[str, str, str]] = []
 
         def locator_for(selector: str):
@@ -1691,6 +1719,7 @@ class TestAnswerEasyApplyStep:
         done = self._dialog(mock_page)
 
         used, _ = await _reader(mock_page)._answer_easy_apply_step(
+            "123",
             self.CONTACT,
             {
                 "First name": "Noor",
@@ -1716,11 +1745,37 @@ class TestAnswerEasyApplyStep:
             "Upload resume",
         }
 
+    @pytest.mark.parametrize(
+        ("transport", "cdp_url"),
+        [("streamable-http", None), ("stdio", "http://127.0.0.1:9222")],
+    )
+    async def test_remote_upload_refused_before_path_lookup_or_step_edits(
+        self, mock_page, monkeypatch, transport, cdp_url
+    ):
+        from linkedin_mcp_server.config import get_config
+
+        config = get_config()
+        monkeypatch.setattr(config.server, "transport", transport)
+        monkeypatch.setattr(config.browser, "cdp_url", cdp_url)
+        done = self._dialog(mock_page)
+        with (
+            patch.object(job_pages_module, "Path") as path,
+            pytest.raises(InvalidAnswerError, match="File uploads") as refused,
+        ):
+            await _reader(mock_page)._answer_easy_apply_step(
+                "123",
+                self.CONTACT,
+                {"First name": "Noor", "Upload resume": "/private/secret.pdf"},
+            )
+        path.assert_not_called()
+        assert "secret.pdf" not in str(refused.value)
+        assert done == []
+
     async def test_a_field_no_answer_names_is_left_alone(self, mock_page):
         done = self._dialog(mock_page)
 
         used, _ = await _reader(mock_page)._answer_easy_apply_step(
-            self.CONTACT, {"First name": "Noor"}
+            "123", self.CONTACT, {"First name": "Noor"}
         )
 
         assert done == [("first", "fill", "Noor")]
@@ -1732,7 +1787,7 @@ class TestAnswerEasyApplyStep:
         done = self._dialog(mock_page)
 
         used, _ = await _reader(mock_page)._answer_easy_apply_step(
-            self.CONTACT, {"Years of Python": "5"}
+            "123", self.CONTACT, {"Years of Python": "5"}
         )
 
         assert done == []
@@ -1758,7 +1813,7 @@ class TestAnswerEasyApplyStep:
 
         with pytest.raises(InvalidAnswerError, match="both labelled 'First name'"):
             await _reader(mock_page)._answer_easy_apply_step(
-                twice, {"First name": "Noor"}
+                "123", twice, {"First name": "Noor"}
             )
         assert done == []
 
@@ -1768,7 +1823,7 @@ class TestAnswerEasyApplyStep:
 
         with pytest.raises(InvalidAnswerError, match="needs an answer naming it"):
             await _reader(mock_page)._answer_easy_apply_step(
-                step, {"First name": "Noor"}
+                "123", step, {"First name": "Noor"}
             )
         assert done == []
 
@@ -1890,7 +1945,9 @@ class TestAnswerEasyApplyStep:
 
         with pytest.raises(InvalidAnswerError, match="Atlantis"):
             await _reader(mock_page)._answer_easy_apply_step(
-                step, {"First name": "Noor", "Phone country code": "Atlantis (+999)"}
+                "123",
+                step,
+                {"First name": "Noor", "Phone country code": "Atlantis (+999)"},
             )
 
         assert done == []
@@ -2265,6 +2322,7 @@ class TestSubmitEasyApply:
 
     def _run(self, mock_page, steps=None, **kwargs):
         """Walk ``steps`` with the apply-type read stubbed, as the facade would."""
+        mock_page.url = self.URL
         dialog = _Dialog(mock_page, steps if steps is not None else self.QUESTIONS)
         reader = _reader(mock_page)
         answers = kwargs.pop("answers", self.ANSWERS)
@@ -2295,6 +2353,60 @@ class TestSubmitEasyApply:
             "Resume",
         ]
         assert result.steps[1]["fields"][0]["selected"] == ["Yes"]
+
+    async def test_job_change_between_fields_stops_further_edits(self, mock_page):
+        steps = copy.deepcopy(self.QUESTIONS)
+        steps[0]["fields"].append(
+            dict(steps[0]["fields"][0], label="Last name", ids=["last"])
+        )
+        dialog, run, reader, _, _ = self._run(mock_page, steps)
+        original = dialog._set
+
+        def switch_after_edit(control, action, value):
+            original(control, action, value)
+            navigate(mock_page, "https://www.linkedin.com/jobs/view/999/apply/")
+
+        with (
+            run,
+            patch.object(dialog, "_set", side_effect=switch_after_edit),
+            patch.object(
+                PageNavigator, "_raise_if_auth_barrier", new_callable=AsyncMock
+            ),
+            pytest.raises(EasyApplyDraftLeftError),
+        ):
+            await reader.submit_easy_apply(
+                self.URL,
+                "123",
+                JOB_APPLY_EN_US,
+                {"First name": "Noor", "Last name": "Patel"},
+                confirm_submit=False,
+            )
+        assert ("first", "fill", "Noor") in dialog.log
+        assert ("last", "fill", "Patel") not in dialog.log
+
+    async def test_replaced_posting_is_neither_submitted_nor_discarded(self, mock_page):
+        dialog, run, reader, answers, _ = self._run(mock_page)
+
+        async def change_posting(_follow):
+            navigate(mock_page, "https://www.linkedin.com/jobs/view/999/apply/")
+            return False
+
+        with (
+            run,
+            patch.object(reader, "_set_follow_company", side_effect=change_posting),
+            patch.object(
+                PageNavigator, "_raise_if_auth_barrier", new_callable=AsyncMock
+            ),
+            pytest.raises(EasyApplyDraftLeftError) as failure,
+        ):
+            await reader.submit_easy_apply(
+                self.URL, "123", JOB_APPLY_EN_US, answers, confirm_submit=True
+            )
+
+        assert isinstance(failure.value.__cause__, LinkedInScraperException)
+        assert "submit" not in dialog.log
+        assert "Escape" not in dialog.log
+        assert "discard" not in dialog.log
 
     async def test_the_flag_is_the_only_thing_that_clicks_submit(self, mock_page):
         dialog, run, reader, answers, _ = self._run(mock_page)

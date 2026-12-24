@@ -1,0 +1,162 @@
+{
+  "call": {
+    "arguments": {
+      "max_scrolls": 1
+    },
+    "method": "get_notifications"
+  },
+  "events": [
+    {
+      "call": "get_notifications",
+      "callback_id": "callback-1",
+      "event": "framenavigated",
+      "kind": "listener.add",
+      "section": "notifications"
+    },
+    {
+      "call": "get_notifications",
+      "extra": {
+        "target_url": "https://www.linkedin.com/notifications/",
+        "wait_until": "domcontentloaded"
+      },
+      "kind": "boundary.trace",
+      "label": "extractor-before-goto",
+      "section": "notifications"
+    },
+    {
+      "call": "get_notifications",
+      "kind": "navigate",
+      "landed_url": "https://www.linkedin.com/notifications/",
+      "requested_url": "https://www.linkedin.com/notifications/",
+      "section": "notifications",
+      "timeout_ms": 30000,
+      "wait_until": "domcontentloaded"
+    },
+    {
+      "call": "get_notifications",
+      "description": "goto https://www.linkedin.com/notifications/",
+      "kind": "boundary.stabilize",
+      "result": null,
+      "section": "notifications"
+    },
+    {
+      "call": "get_notifications",
+      "extra": {
+        "target_url": "https://www.linkedin.com/notifications/",
+        "wait_until": "domcontentloaded"
+      },
+      "kind": "boundary.trace",
+      "label": "extractor-after-goto",
+      "section": "notifications"
+    },
+    {
+      "call": "get_notifications",
+      "kind": "boundary.auth_quick",
+      "result": null,
+      "section": "notifications"
+    },
+    {
+      "call": "get_notifications",
+      "callback_id": "callback-1",
+      "event": "framenavigated",
+      "kind": "listener.remove",
+      "section": "notifications"
+    },
+    {
+      "call": "get_notifications",
+      "kind": "boundary.rate_limit",
+      "section": "notifications"
+    },
+    {
+      "call": "get_notifications",
+      "kind": "wait_for_selector",
+      "operation": "main",
+      "section": "notifications",
+      "selector": "main",
+      "state": "visible",
+      "timeout_ms": 10000
+    },
+    {
+      "call": "get_notifications",
+      "kind": "mouse.move",
+      "section": "notifications",
+      "x": 640,
+      "y": 360
+    },
+    {
+      "call": "get_notifications",
+      "kind": "boundary.rate_limit",
+      "section": "notifications"
+    },
+    {
+      "arg": {
+        "selectors": [
+          "main"
+        ]
+      },
+      "call": "get_notifications",
+      "kind": "evaluate",
+      "operation": "root_content",
+      "program_digest": "e8a0e21ac6f5",
+      "section": "notifications"
+    },
+    {
+      "call": "get_notifications",
+      "kind": "boundary.rate_limit",
+      "section": "notifications"
+    },
+    {
+      "call": "get_notifications",
+      "kind": "evaluate",
+      "operation": "scroll_main_region",
+      "program_digest": "8127326497d8",
+      "section": "notifications"
+    },
+    {
+      "call": "get_notifications",
+      "kind": "sleep",
+      "reason": "sleep",
+      "seconds": 1.3,
+      "section": "notifications"
+    },
+    {
+      "call": "get_notifications",
+      "kind": "boundary.rate_limit",
+      "section": "notifications"
+    },
+    {
+      "arg": {
+        "selectors": [
+          "main"
+        ]
+      },
+      "call": "get_notifications",
+      "kind": "evaluate",
+      "operation": "root_content",
+      "program_digest": "e8a0e21ac6f5",
+      "section": "notifications"
+    },
+    {
+      "call": "get_notifications",
+      "kind": "boundary.rate_limit",
+      "section": "notifications"
+    }
+  ],
+  "result": {
+    "section_errors": {
+      "notifications": {
+        "error_message": "The notifications list did not reach its end. More items may be available.",
+        "error_type": "list_incomplete"
+      }
+    },
+    "section_names": [
+      "notifications"
+    ],
+    "sections": {
+      "notifications": "Ada replied\nBob mentioned you"
+    },
+    "url": "https://www.linkedin.com/notifications/"
+  },
+  "scenario": "get_notifications__partial",
+  "schema_version": 1
+}

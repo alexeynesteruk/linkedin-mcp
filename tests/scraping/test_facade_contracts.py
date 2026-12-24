@@ -53,6 +53,7 @@ TOOL_DELEGATES = {
     "get_company_profile": "scrape_company",
     "get_conversation": "get_conversation",
     "get_feed": "extract_feed",
+    "get_notifications": "get_notifications",
     "get_inbox": "get_inbox",
     "get_job_details": "scrape_job",
     "get_my_profile": "get_my_profile",
@@ -186,6 +187,7 @@ async def test_facade_scrape_person_forwards_its_keyword_only_arguments(mock_pag
     # forwards with `False` survived the whole suite, so the delegate is
     # pinned here, against the real owner rather than a mock of it.
     mock_page.url = "https://www.linkedin.com/in/me/"
+    mock_page.locator.return_value.all = AsyncMock(return_value=[])
     extractor = LinkedInExtractor(cast(Page, mock_page))
     section = ExtractedSection(text="reused", references=[], error=None)
 
@@ -407,6 +409,7 @@ async def test_facade_get_conversation_forwards_its_username_and_index(mock_page
             return_value={"source": "root", "text": "msg", "references": []},
         ),
     ):
+        mock_page.url = threads[1]
         await extractor.get_conversation(linkedin_username="jacki-old", index=1)
 
     expected_navigations = [
@@ -514,6 +517,7 @@ async def test_facade_direct_thread_ignores_username_and_index_validation(mock_p
             return_value={"source": "root", "text": "msg", "references": []},
         ),
     ):
+        mock_page.url = "https://www.linkedin.com/messaging/thread/2-direct/"
         result = await extractor.get_conversation(
             linkedin_username="../../feed", thread_id="2-direct", index=-1
         )

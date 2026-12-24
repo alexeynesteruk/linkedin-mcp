@@ -95,6 +95,10 @@ class LinkedInExtractor:
         """Scrape the LinkedIn home feed, scrolling until enough posts load."""
         return await self._feed.extract_feed(num_posts, max_scrolls)
 
+    async def get_notifications(self, max_scrolls: int = 4) -> dict[str, Any]:
+        """Read recent member notifications."""
+        return await self._feed.get_notifications(max_scrolls)
+
     async def get_post_comments(
         self, post_url: str, max_scrolls: int | None = None
     ) -> dict[str, Any]:

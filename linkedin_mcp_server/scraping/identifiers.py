@@ -43,7 +43,7 @@ Three rules earn their place by being easy to get wrong:
 from __future__ import annotations
 
 import re
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from linkedin_mcp_server.core.exceptions import InvalidReferenceError
 
@@ -287,10 +287,12 @@ def _linkedin_segments(value: str, *, want: str) -> list[str] | None:
     else:
         candidate = f"https://{value}"
     try:
-        url = urlparse(candidate)
+        # urlparse drops everything after a final segment's semicolon,
+        # turning /jobs/view/123;other into a valid action on job 123.
+        url = urlsplit(candidate)
     except ValueError:
         return None
-    if url.scheme not in {"http", "https"}:
+    if url.scheme not in {"http", "https"} or url.username is not None:
         return None
     # A single trailing dot is the fully qualified spelling of the same host, and
     # LinkedIn answers on it, so it is dropped rather than refused. A second dot

@@ -331,6 +331,7 @@ class TestPageTimeZone:
         assert _time_zone_from_page(raw) is None
 
     async def test_a_read_conversation_names_the_zone_of_its_times(self, mock_page):
+        mock_page.url = _thread("2-abc")
         reader = _reader(mock_page)
         mock_page.evaluate = AsyncMock(
             return_value={"id": "Europe/Kyiv", "offsetMinutes": 120}
@@ -705,7 +706,7 @@ async def _open_by_username(
 ) -> _Opened:
     """Drive the real opener and resolver over scripted scan outcomes."""
     reader = _reader(mock_page)
-    nav = AsyncMock()
+    nav = AsyncMock(side_effect=lambda url: setattr(mock_page, "url", url))
     scan_mock = AsyncMock(side_effect=scans)
     root = AsyncMock(return_value=_root("msg"))
     error: LinkedInScraperException | None = None
@@ -1701,6 +1702,59 @@ class TestGetInboxFilter:
 
 
 class TestGetConversation:
+    @pytest.fixture(autouse=True)
+    def _thread_page(self, mock_page):
+        mock_page.url = _thread("abc123")
+
+    @pytest.mark.parametrize("when", ["navigation", "capture"])
+    async def test_a_different_thread_never_supplies_the_transcript(
+        self, mock_page, when
+    ):
+        reader = _reader(mock_page)
+        if when == "navigation":
+            mock_page.url = _thread("different")
+
+        async def capture(_selectors):
+            mock_page.url = _thread("different")
+            return _root("A different conversation")
+
+        with (
+            patch.object(PageNavigator, "_navigate_to_page", new_callable=AsyncMock),
+            patch.object(
+                PageNavigator, "_raise_if_auth_barrier", new_callable=AsyncMock
+            ),
+            patch.object(reader, "_wait_for_main_text", new_callable=AsyncMock),
+            patch.object(
+                reader, "_scroll_main_scrollable_region", new_callable=AsyncMock
+            ),
+            patch.object(
+                PageContentReader, "_extract_root_content", side_effect=capture
+            ) as read,
+            pytest.raises(LinkedInScraperException, match="requested thread"),
+        ):
+            await reader.get_conversation(thread_id="abc123")
+
+        if when == "navigation":
+            read.assert_not_awaited()
+
+    async def test_a_thread_can_land_with_literal_padding(self, mock_page):
+        reader = _reader(mock_page)
+        mock_page.url = _thread("2-abc==") + "?trk=mail"
+        with (
+            patch.object(PageNavigator, "_navigate_to_page", new_callable=AsyncMock),
+            patch.object(reader, "_wait_for_main_text", new_callable=AsyncMock),
+            patch.object(
+                reader, "_scroll_main_scrollable_region", new_callable=AsyncMock
+            ),
+            patch.object(
+                PageContentReader, "_extract_root_content", return_value=_root("Hello")
+            ),
+        ):
+            result = await reader.get_conversation(
+                thread_id="/messaging/thread/2-abc%3D%3D/"
+            )
+        assert result["sections"]["conversation"] == "Hello"
+
     async def test_returns_conversation_by_thread_id(self, mock_page):
         reader = _reader(mock_page)
         nav_mock = AsyncMock()
@@ -1898,6 +1952,7 @@ class TestGetConversation:
         self, mock_page, index, expected
     ):
         """0-based, against the resolver's order, and the default is the first."""
+        mock_page.url = _thread(expected)
         reader = _reader(mock_page)
         nav_mock = AsyncMock()
         with (

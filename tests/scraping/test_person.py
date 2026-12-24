@@ -1369,6 +1369,116 @@ class TestScrapePersonProfileUrn:
 
 
 class TestGetMyProfileAlias:
+    @staticmethod
+    def _self_links(mock_page, hrefs):
+        mock_page.url = "https://www.linkedin.com/in/me/"
+
+        def links(selector):
+            return SimpleNamespace(
+                all=AsyncMock(
+                    return_value=[
+                        SimpleNamespace(get_attribute=AsyncMock(return_value=href))
+                        for href in hrefs
+                        if ("/edit/intro" in href) == ("main a" in selector)
+                    ]
+                )
+            )
+
+        mock_page.locator.side_effect = links
+
+    @pytest.mark.parametrize(
+        "hrefs",
+        [
+            ["https://www.linkedin.com/in/ada-lovelace/"],
+            ["/in/me/", "/in/ada-lovelace/edit/intro/?trk=self"],
+        ],
+    )
+    async def test_self_links_supply_the_slug_without_a_second_main_navigation(
+        self, mock_page, hrefs
+    ):
+        self._self_links(mock_page, hrefs)
+        scraper = _scraper(mock_page)
+        with (
+            patch.object(
+                PageNavigator, "_navigate_to_page", new_callable=AsyncMock
+            ) as nav,
+            patch.object(ScrapingSession, "delay", new_callable=AsyncMock),
+            patch.object(
+                scraper._capture,
+                "_extract_loaded_section",
+                return_value=extracted("Ada"),
+            ),
+            patch.object(
+                scraper._capture, "capture", return_value=extracted("English")
+            ) as capture,
+        ):
+            result = await scraper.get_my_profile(sections={"languages"})
+
+        nav.assert_awaited_once_with("https://www.linkedin.com/in/me/")
+        assert [call.args[0] for call in capture.await_args_list] == [
+            "https://www.linkedin.com/in/ada-lovelace/details/languages/"
+        ]
+        assert result["url"] == "https://www.linkedin.com/in/ada-lovelace/"
+        assert result["sections"] == {"main_profile": "Ada", "languages": "English"}
+
+    @pytest.mark.parametrize(
+        "hrefs",
+        [
+            [],
+            ["/in/ada/", "/in/grace/edit/intro/"],
+            ["https://example.org/in/ada/", "/in/grace/details/experience/"],
+            ["/in/unrelated/?next=/edit/intro/"],
+        ],
+    )
+    async def test_ambiguous_or_absent_self_links_skip_details_and_overlays(
+        self, mock_page, hrefs
+    ):
+        self._self_links(mock_page, hrefs)
+        scraper = _scraper(mock_page)
+        with (
+            patch.object(PageNavigator, "_navigate_to_page", new_callable=AsyncMock),
+            patch.object(ScrapingSession, "delay", new_callable=AsyncMock),
+            patch.object(
+                scraper._capture,
+                "_extract_loaded_section",
+                return_value=extracted("Ada"),
+            ),
+            patch.object(
+                scraper._capture, "capture", return_value=extracted("Empty shell")
+            ) as capture,
+            patch.object(
+                scraper._capture,
+                "_extract_overlay",
+                return_value=extracted("Wrong overlay"),
+            ) as overlay,
+        ):
+            result = await scraper.get_my_profile(
+                sections={"languages", "contact_info"}
+            )
+
+        assert result["sections"] == {"main_profile": "Ada"}
+        assert {
+            key: value["error_type"] for key, value in result["section_errors"].items()
+        } == {
+            "languages": "unresolved_self_alias",
+            "contact_info": "unresolved_self_alias",
+        }
+        capture.assert_not_awaited()
+        overlay.assert_not_awaited()
+
+    async def test_a_profile_in_a_redirect_query_cannot_supply_the_username(
+        self, mock_page
+    ):
+        mock_page.url = "https://www.linkedin.com/feed/?next=/in/someone/"
+        scraper = _scraper(mock_page)
+        with (
+            patch.object(PageNavigator, "_navigate_to_page", new_callable=AsyncMock),
+            patch.object(scraper, "scrape_person", new_callable=AsyncMock) as scrape,
+            pytest.raises(LinkedInScraperException),
+        ):
+            await scraper.get_my_profile()
+        scrape.assert_not_awaited()
+
     async def test_survives_a_redirect_that_never_resolves_the_alias(self, mock_page):
         """The one caller allowed to hold "me".
 
@@ -1378,6 +1488,7 @@ class TestGetMyProfileAlias:
         an instruction to call itself.
         """
         mock_page.url = "https://www.linkedin.com/in/me/"
+        mock_page.locator.return_value.all = AsyncMock(return_value=[])
         scraper = _scraper(mock_page)
         with (
             patch.object(

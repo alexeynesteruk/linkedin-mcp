@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 import asyncio
 import logging
@@ -14,7 +14,10 @@ from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 from linkedin_mcp_server.config.schema import DEFAULT_TOOL_TIMEOUT_SECONDS
 from linkedin_mcp_server.core.auth import is_linkedin_landing
 from linkedin_mcp_server.core.browser_loss import raise_if_browser_lost
-from linkedin_mcp_server.core.exceptions import LinkedInScraperException
+from linkedin_mcp_server.core.exceptions import (
+    InvalidReferenceError,
+    LinkedInScraperException,
+)
 from linkedin_mcp_server.error_diagnostics import build_issue_diagnostics
 from linkedin_mcp_server.scraping.capture import (
     CaptureMode,
@@ -249,17 +252,31 @@ class PersonScraper:
 
         try:
             for i, spec in enumerate(requested_ordered):
+                section_name = spec.name
+                if section_name != "main_profile" and username.lower() == "me":
+                    section_errors[section_name] = {
+                        "error_type": "unresolved_self_alias",
+                        "error_message": (
+                            f"Could not resolve /in/me/ to read {section_name}. "
+                            "Pass your public profile URL to get_person_profile."
+                        ),
+                    }
+                    if callbacks:
+                        await callbacks.on_progress(
+                            f"Skipped {section_name} ({i + 1}/{total})",
+                            round((i + 1) / total * 95),
+                        )
+                    continue
                 if i > 0:
                     await self._session.delay(NAV_DELAY)
 
-                section_name = spec.name
                 url = base_url + spec.suffix
                 try:
                     can_reuse_main = (
                         section_name == "main_profile"
                         and main_profile_already_loaded
-                        and urlparse(self._session.page.url).path.rstrip("/")
-                        == urlparse(base_url).path.rstrip("/")
+                        and urlsplit(self._session.page.url).path.rstrip("/")
+                        == urlsplit(base_url).path.rstrip("/")
                     )
                     if can_reuse_main:
                         extracted = await self._capture._extract_loaded_section(
@@ -329,6 +346,17 @@ class PersonScraper:
                         section_name=section_name,
                     )
 
+                # Wait for the main profile to settle before looking for self links.
+                if (
+                    section_name == "main_profile"
+                    and username.lower() == "me"
+                    and not rate_limited
+                ):
+                    resolved = await self._resolve_self_alias()
+                    if resolved:
+                        username = resolved
+                        base_url = person_profile_url(username)
+
                 # "Scraped" = processed/attempted, not necessarily successful.
                 # Per-section failures are captured in section_errors.
                 if callbacks:
@@ -360,6 +388,44 @@ class PersonScraper:
 
         return result
 
+    async def _resolve_self_alias(self) -> str | None:
+        """Resolve an unredirected self page without using other members' links."""
+        page = self._session.page
+        if not is_linkedin_landing(page.url):
+            return None
+        if not re.fullmatch(r"/in/me/?", urlsplit(page.url).path, re.IGNORECASE):
+            return None
+
+        # Only canonical and self-edit links identify the owner. Contact and
+        # detail links can also point to other members featured on the page.
+        sources = (
+            ('link[rel="canonical"][href]', r"/in/[^/]+/?"),
+            ('main a[href*="/edit/intro"]', r"/in/[^/]+/edit/intro/?"),
+        )
+        slugs: set[str] = set()
+        initial_url = page.url
+        try:
+            for selector, pattern in sources:
+                for link in await page.locator(selector).all():
+                    href = await link.get_attribute("href", timeout=1000)
+                    if not href or not (
+                        href.startswith("/in/") or is_linkedin_landing(href)
+                    ):
+                        continue
+                    if not re.fullmatch(pattern, urlsplit(href).path):
+                        continue
+                    try:
+                        slugs.add(normalize_person_identifier(href))
+                    except InvalidReferenceError:
+                        continue
+        except Exception as exc:
+            raise_if_browser_lost(exc)
+            logger.debug("Could not read self profile links: %s", exc)
+            return None
+        if page.url == initial_url and len(slugs) == 1:
+            return slugs.pop()
+        return None
+
     async def get_my_profile(
         self,
         sections: set[str] | None = None,
@@ -368,17 +434,20 @@ class PersonScraper:
     ) -> dict[str, Any]:
         """Scrape the authenticated user's own LinkedIn profile.
 
-        Navigates to /in/me/ and resolves the redirect to obtain the real
-        username before scraping, so result["url"] reflects the actual profile
-        URL rather than /in/me/.
+        Resolve the profile from the redirect or the loaded self page. When
+        both leave the alias unresolved, preserve the main profile and report
+        a section error for each extra page.
 
         Returns:
             {url, sections: {name: text}}
         """
         await self._navigator._navigate_to_page("https://www.linkedin.com/in/me/")
         real_url = self._session.page.url  # post-redirect, e.g. /in/johndoe/
-        match = re.search(r"/in/([^/?#]+)", real_url)
-        username = match.group(1) if match else "me"
+        if not is_linkedin_landing(real_url) or not re.fullmatch(
+            r"/in/[^/]+/?", urlsplit(real_url).path
+        ):
+            raise LinkedInScraperException("LinkedIn did not open your profile.")
+        username = normalize_person_identifier(real_url, allow_self_alias=True)
         logger.debug("get_my_profile resolved username=%r from %s", username, real_url)
 
         return await self.scrape_person(

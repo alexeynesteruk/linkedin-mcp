@@ -794,10 +794,11 @@ def _menu_evidence(survey: dict[str, Any]) -> str:
 
 def _on_thread(url: str, thread_key: str) -> bool:
     """Whether ``url`` is the thread ``thread_key``, compared decoded."""
-    parsed = urlparse(url)
-    match = re.fullmatch(r"/messaging/thread/([^/]+)/?", parsed.path)
+    parsed = urlsplit(url)
+    match = _OPENED_THREAD_PATH_RE.fullmatch(parsed.path)
     return (
-        parsed.netloc == "www.linkedin.com"
+        parsed.scheme == "https"
+        and parsed.netloc == "www.linkedin.com"
         and match is not None
         and unquote(match.group(1)) == thread_key
     )
@@ -1290,8 +1291,8 @@ class ConversationReader:
 
     async def _open_conversation_by_username(
         self, linkedin_username: str, index: int = 0
-    ) -> None:
-        """Open the ``index``-th conversation thread for the named participant.
+    ) -> str:
+        """Open the indexed conversation for the named participant and return its ID.
 
         ``index`` is 0-based over the verified prefix of matching rows from the
         compose-page scan, or from the search scan when the inbox scan found no
@@ -1338,7 +1339,9 @@ class ConversationReader:
                     f"thread(s) exist for {linkedin_username}."
                 )
 
+            thread_id = normalize_thread_id(thread_urls[index])
             await self._navigator._navigate_to_page(thread_urls[index])
+            return thread_id
         except PlaywrightTimeoutError as exc:
             raise LinkedInScraperException(
                 "Messaging search results did not load in time."
@@ -1483,6 +1486,15 @@ class ConversationReader:
             result["section_errors"] = section_errors
         return await self._add_time_zone(result)
 
+    async def _require_thread(self, thread_id: str) -> None:
+        url = self._session.page.url
+        if not _on_thread(url, thread_id):
+            await self._navigator._raise_if_auth_barrier(url)
+            raise LinkedInScraperException(
+                "LinkedIn did not stay on the requested thread. "
+                "No conversation was returned."
+            )
+
     async def get_conversation(
         self,
         linkedin_username: str | None = None,
@@ -1515,11 +1527,12 @@ class ConversationReader:
                 messaging_thread_url(thread_id, "/")
             )
         else:
-            await self._open_conversation_by_username(
+            thread_id = await self._open_conversation_by_username(
                 linkedin_username or "", index=index
             )
 
         await self._session.check_rate_limit()
+        await self._require_thread(thread_id)
         await self._wait_for_main_text(log_context="Conversation")
         await self._wait_for_thread_message()
         await self._session.dismiss_modal()
@@ -1527,7 +1540,9 @@ class ConversationReader:
             position="top", attempts=3, pause_time=0.5
         )
 
+        await self._require_thread(thread_id)
         raw_result = await self._content._extract_root_content(["main"])
+        await self._require_thread(thread_id)
         raw = raw_result["text"]
         # Conversation chrome first: a sidebar preview containing a generic
         # noise marker would otherwise truncate the page before the thread

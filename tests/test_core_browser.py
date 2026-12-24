@@ -1568,6 +1568,44 @@ class TestCdpAttach:
         assert playwright.stopped is True
         assert not profile.exists()
 
+    @pytest.mark.parametrize("stage", ["connecting to Chrome", "opening a tab"])
+    async def test_stalled_attach_reports_stage_and_detaches(
+        self, tmp_path, monkeypatch, stage
+    ):
+        from fastmcp.exceptions import ToolError
+
+        from linkedin_mcp_server.error_handler import raise_tool_error
+
+        async def stall(*args, **kwargs):
+            await asyncio.Event().wait()
+
+        driver = MagicMock()
+        driver.stop = AsyncMock()
+        context = MagicMock()
+        context.new_page = AsyncMock(side_effect=stall)
+        browser = MagicMock(contexts=[context])
+        driver.chromium.connect_over_cdp = AsyncMock(
+            return_value=browser,
+            side_effect=stall if stage == "connecting to Chrome" else None,
+        )
+        monkeypatch.setattr(
+            "linkedin_mcp_server.core.browser._CDP_ATTACH_TIMEOUT_SECONDS", 0.02
+        )
+        manager = BrowserManager(
+            user_data_dir=tmp_path / "profile", cdp_url="http://127.0.0.1:9222"
+        )
+        with mock.patch("linkedin_mcp_server.core.browser.async_playwright") as factory:
+            factory.return_value.start = AsyncMock(return_value=driver)
+            with pytest.raises(NetworkError) as caught:
+                await asyncio.wait_for(manager.start(), timeout=0.5)
+
+        with pytest.raises(ToolError, match=f"timed out while {stage}") as result:
+            raise_tool_error(caught.value, "search_people")
+        assert "--login" not in str(result.value)
+        driver.stop.assert_awaited_once()
+        browser.close.assert_not_called()
+        context.close.assert_not_called()
+
     async def test_a_dead_endpoint_does_not_launch(self, tmp_path):
         launched = False
 

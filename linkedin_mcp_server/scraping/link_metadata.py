@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import Literal, NotRequired, Required, TypedDict
-from urllib.parse import parse_qs, unquote, urlparse, urlunparse
+from urllib.parse import parse_qs, unquote, urlparse, urlsplit, urlunparse
 
 from linkedin_mcp_server.scraping.identifiers import (
     job_id_from_listing,
@@ -97,6 +97,7 @@ _SECTION_CONTEXTS = {
     "jobs": "jobs",
     "saved_jobs": "saved jobs",
     "feed": "feed",
+    "notifications": "notification",
     "invitations": "invitation",
     "content": "analytics content",
     "audience": "analytics audience",
@@ -140,6 +141,7 @@ _REFERENCE_CAPS = {
     # Kept in sync with the literal cap=50 in feed_payload.build_feed_references
     # where SDUI-derived /posts/<slug> permalinks are appended.
     "feed": 50,
+    "notifications": 50,
     # Headroom for get_pending_invitations' limit ceiling (Field(ge=1, le=100));
     # the reader slices to the requested limit itself.
     "invitations": 100,
@@ -281,14 +283,19 @@ def normalize_url(href: str, _depth: int = 0) -> str | None:
     if not href or href.startswith("#"):
         return None
 
-    parsed = urlparse(href)
-    scheme = parsed.scheme.lower()
-    if scheme in {"blob", "javascript", "mailto", "tel"}:
+    try:
+        parsed = urlsplit(href)
+        # Invalid ports raise on access, even if parsing the host succeeded.
+        if not parsed.hostname or parsed.port == 0 or parsed.username is not None:
+            return None
+    except ValueError:
         return None
-    if scheme and scheme not in {"http", "https"}:
+    if parsed.scheme not in {"http", "https"}:
         return None
 
     host = parsed.netloc.lower()
+    if _is_linkedin_host(host) and ";" in parsed.path:
+        return None
     if _is_linkedin_host(host) and parsed.path.rstrip("/") in _REDIRECT_PATHS:
         # parse_qs already decodes the parameter once, which is all the
         # encoding LinkedIn applies. A second decode would turn an escaped
@@ -298,10 +305,7 @@ def normalize_url(href: str, _depth: int = 0) -> str | None:
             return None
         return normalize_url(target, _depth + 1)
 
-    if not parsed.scheme:
-        return None
-
-    return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", parsed.query, ""))
+    return parsed._replace(fragment="").geturl()
 
 
 def classify_link(href: str) -> tuple[ReferenceKind, str] | None:

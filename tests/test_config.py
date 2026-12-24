@@ -1347,6 +1347,22 @@ class TestCdpAttachConfig:
             BrowserConfig(cdp_url="http://user:secret@127.0.0.1:9322").validate()
         assert "secret" not in str(excinfo.value)
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://[invalid-secret]:9322",
+            "http://127.0.0.1:secret",
+            "http://127.0.0.1:65536",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:9322/?token=secret",
+            "http://127.0.0.1:9322/#secret",
+        ],
+    )
+    def test_invalid_cdp_endpoint_is_refused_without_logging_it(self, url):
+        with pytest.raises(ConfigurationError, match="cdp_url") as excinfo:
+            BrowserConfig(cdp_url=url).validate()
+        assert "secret" not in str(excinfo.value)
+
     def test_login_is_refused_while_attaching(self):
         from linkedin_mcp_server.config import load_config
 

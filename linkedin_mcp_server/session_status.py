@@ -7,9 +7,7 @@ never whether LinkedIn still accepts it. Paths are omitted: they name the user.
 
 from typing import Any
 
-from linkedin_mcp_server.bootstrap import _auth_ready, bootstrap_observation
 from linkedin_mcp_server.config import get_config
-from linkedin_mcp_server.drivers.browser import browser_activity
 from linkedin_mcp_server.server_role import process_role
 from linkedin_mcp_server.session_state import (
     get_runtime_id,
@@ -18,9 +16,17 @@ from linkedin_mcp_server.session_state import (
     profile_exists,
 )
 
+SESSION_STATUS_TOOL_NAMES = frozenset(
+    {"get_session_status", "linkedin_get_session_status"}
+)
+
 
 def session_status() -> dict[str, Any]:
     """The facts ``get_session_status`` reports. No paths: they name the user."""
+    # Middleware imports the status names without loading the browser driver.
+    from linkedin_mcp_server.bootstrap import _auth_ready, bootstrap_observation
+    from linkedin_mcp_server.drivers.browser import browser_activity
+
     profile_dir = get_source_profile_dir()
     profile = profile_exists(profile_dir)
     cookies = portable_cookie_path(profile_dir).exists()

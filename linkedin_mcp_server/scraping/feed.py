@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
 import asyncio
 import logging
@@ -12,18 +13,23 @@ import anyio.lowlevel
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from linkedin_mcp_server.core.browser_loss import raise_if_browser_lost
-from linkedin_mcp_server.core.exceptions import LinkedInScraperException
+from linkedin_mcp_server.core.destination import raise_if_off_linkedin
+from linkedin_mcp_server.core.exceptions import LinkedInScraperException, RateLimitError
 from linkedin_mcp_server.error_diagnostics import build_issue_diagnostics
 from linkedin_mcp_server.scraping.content import PageContentReader
 from linkedin_mcp_server.scraping.contracts import (
     RATE_LIMITED_SECTION_TEXT,
     ExtractedSection,
+    list_incomplete_section_error,
+    rate_limited_section_error,
 )
 from linkedin_mcp_server.scraping.feed_payload import (
     POST_SLUG_URL_RE,
     build_feed_references,
     is_feed_payload_response,
 )
+from linkedin_mcp_server.scraping.link_metadata import build_references
+from linkedin_mcp_server.scraping.list_scroll import scroll_list_collecting
 from linkedin_mcp_server.scraping.navigation import PageNavigator
 from linkedin_mcp_server.scraping.session import ScrapingSession
 from linkedin_mcp_server.scraping.text import (
@@ -46,6 +52,67 @@ class FeedScraper:
         self._session = session
         self._navigator = navigator
         self._content = content
+
+    async def get_notifications(self, max_scrolls: int = 4) -> dict[str, Any]:
+        """Collect overlapping windows of the signed-in member's notifications."""
+        url = "https://www.linkedin.com/notifications/"
+        page = self._session.page
+        result: dict[str, Any] = {"url": url, "sections": {}}
+
+        async def check_page() -> None:
+            raise_if_off_linkedin(page.url)
+            await self._session.check_rate_limit()
+            if urlsplit(page.url).path.rstrip("/") != "/notifications":
+                await self._navigator._raise_if_auth_barrier(page.url)
+                raise RuntimeError("LinkedIn did not display the notifications page.")
+
+        async def read_window() -> dict[str, Any]:
+            await check_page()
+            snapshot = await self._content._extract_root_content(["main"])
+            # A redirect during a read must not add another page's text or links.
+            await check_page()
+            if snapshot.get("source") != "root":
+                raise RuntimeError("No notifications list was available in main.")
+            raw = snapshot["text"]
+            text = truncate_linkedin_noise(raw)
+            if raw.strip() and not text:
+                raise RateLimitError("Notifications contained only page chrome.")
+            return {**snapshot, "text": text}
+
+        try:
+            await self._navigator._navigate_to_page(url)
+            await check_page()
+            await page.wait_for_selector("main", timeout=10000)
+            listed = await scroll_list_collecting(
+                self._session, read_window, max_scrolls
+            )
+            text = filter_linkedin_noise_lines(listed.snapshot["text"])
+            if text:
+                result["sections"]["notifications"] = text
+                links = build_references(listed.snapshot["references"], "notifications")
+                if links:
+                    result["references"] = {"notifications": links}
+                if not listed.complete:
+                    result["section_errors"] = {
+                        "notifications": list_incomplete_section_error(
+                            "The notifications list did not reach its end. More items may be available."
+                        )
+                    }
+        except RateLimitError:
+            result["section_errors"] = {"notifications": rate_limited_section_error()}
+        except LinkedInScraperException:
+            raise
+        except Exception as exc:
+            raise_if_browser_lost(exc)
+            result["section_errors"] = {
+                "notifications": build_issue_diagnostics(
+                    exc,
+                    context="get_notifications",
+                    target_url=url,
+                    section_name="notifications",
+                )
+            }
+        return result
 
     @staticmethod
     async def _drain_listener_tasks(pending: list[asyncio.Task[None]]) -> None:
@@ -233,7 +300,14 @@ class FeedScraper:
         cx, cy = viewport["width"] // 2, viewport["height"] // 2
         await page.mouse.move(cx, cy)
 
+        # Reserve time for reading the rendered text and draining listeners.
+        budget = min(
+            60.0, anyio.current_effective_deadline() - anyio.current_time() - 8.0
+        )
+        deadline = self._session.monotonic() + budget
         for i in range(scroll_limit):
+            if self._session.monotonic() >= deadline:
+                break
             count = len(captured_urls)
             logger.debug("Feed scroll %d: %d permalinks captured", i, count)
             if count >= num_posts:
@@ -243,16 +317,20 @@ class FeedScraper:
 
             new_count = count
             for _ in range(int(_BATCH_WAIT)):
-                await self._session.delay(1.0)
+                remaining = deadline - self._session.monotonic()
+                if remaining <= 0:
+                    break
+                await self._session.delay(min(1.0, remaining))
                 # Drain in-flight response reads so captured_urls reflects
                 # everything Playwright already delivered. Without this,
                 # the count comparison races: the wheel fires a network
                 # response, the listener creates a read task, and the loop
                 # sleeps and re-checks before _read() finishes appending —
                 # producing false-stale verdicts.
-                if pending_reads:
+                remaining = deadline - self._session.monotonic()
+                if pending_reads and remaining > 0:
                     done, _still = await asyncio.wait(
-                        pending_reads, timeout=_IN_LOOP_DRAIN_TIMEOUT
+                        pending_reads, timeout=min(_IN_LOOP_DRAIN_TIMEOUT, remaining)
                     )
                     if done:
                         # Surface unexpected exceptions. _read() catches
@@ -288,7 +366,9 @@ class FeedScraper:
                     break
 
         # Give any in-flight response reads a beat to finish recording URLs.
-        await self._session.delay(0.2)
+        remaining = deadline - self._session.monotonic()
+        if remaining > 0:
+            await self._session.delay(min(0.2, remaining))
 
         raw_result = await self._content._extract_root_content(["main"])
         raw = raw_result["text"]
@@ -302,7 +382,14 @@ class FeedScraper:
             )
             return ExtractedSection(text=RATE_LIMITED_SECTION_TEXT, references=[])
         cleaned = filter_linkedin_noise_lines(truncated)
+        refs = build_feed_references(raw_result["references"], captured_urls)
+        error = None
+        if remaining <= 0 and len(refs) < num_posts:
+            error = list_incomplete_section_error(
+                "Feed scrolling reached its time limit. Only posts loaded so far are included."
+            )
         return ExtractedSection(
             text=cleaned,
-            references=build_feed_references(raw_result["references"], captured_urls),
+            references=refs,
+            error=error,
         )

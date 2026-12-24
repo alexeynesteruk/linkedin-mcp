@@ -116,13 +116,12 @@ async def handle_auth_error(
     # on that: any future caller reaching here without the middleware, or any
     # change that releases the lease sooner, would otherwise latch onto a
     # generation written by the login it is about to ask for.
-    # Read for every role, not only the owner. A DIRECT server rotates through
-    # `invalidate_auth_and_trigger_relogin` exactly as a frontend does, so
-    # without this it reaches the rotation with nothing to compare against and
-    # the guard downstream reads the dead session as a peer's repair.
-    broken_generation = current_login_generation()
+    # Both DIRECT and OWNER need the generation for local sessions. A CDP
+    # attachment uses the remote login and must detach even if local state fails.
+    cdp_url = configured_cdp_url(get_config().browser)
+    broken_generation = None if cdp_url else current_login_generation()
 
-    logger.warning("Stale session detected; closing browser and triggering re-login")
+    logger.warning("Stale session detected, closing the browser session")
     try:
         await close_browser()
     except Exception as close_exc:
@@ -158,7 +157,7 @@ async def handle_auth_error(
         # has been opened", opened none, and left a state only a restart clears.
         raise BrowserShutdownUnconfirmedError() from error
 
-    if cdp_url := configured_cdp_url(get_config().browser):
+    if cdp_url:
         # Attach mode owns neither the browser nor a local Patchright profile.
         # Detaching our tab above is the whole cleanup; never rotate local files
         # or launch a second browser window.
