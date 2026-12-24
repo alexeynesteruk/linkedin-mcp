@@ -133,6 +133,8 @@ class TestHealthPayload:
         assert payload["bootstrap"]["browser_ready"] is True
         assert payload["bootstrap"]["auth_ready"] is True
         assert payload["session"]["cdp_url"] == "http://127.0.0.1:9222"
+        assert "local files" in payload["session"]["note"]
+        assert "not checked" in payload["session"]["note"]
         assert "warnings" not in payload
 
     def test_session_is_not_ready_when_the_source_lookup_raises(

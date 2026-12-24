@@ -115,6 +115,11 @@ def build_health_payload() -> dict[str, Any]:
     }
     if cdp_url:
         session_info["cdp_url"] = cdp_url
+        session_info["note"] = (
+            "CDP uses the shared Chrome session. Missing local files are expected. "
+            "Readiness reflects configuration only. Chrome connectivity and "
+            "LinkedIn sign-in were not checked."
+        )
 
     payload: dict[str, Any] = {
         "ok": auth_ready

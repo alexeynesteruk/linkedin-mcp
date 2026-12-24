@@ -52,6 +52,7 @@ T = TypeVar("T")
 _DEFAULT_USER_DATA_DIR = Path.home() / ".linkedin-mcp" / "profile"
 _PRIVATE_FILE_MODE = 0o600
 _CLEANUP_TIMEOUT_SECONDS = 10
+_CDP_ATTACH_TIMEOUT_SECONDS = 20
 
 
 async def await_deferring_cancels(coro: Coroutine[Any, Any, T]) -> tuple[T, bool]:
@@ -699,23 +700,34 @@ class BrowserManager:
         url = self._cdp_url
         assert url is not None
         driver = await self._start_contained_driver()
+        # Patchright waits for all existing pages during connect. A stalled
+        # unrelated tab must not consume the entire MCP tool deadline.
+        stage = "connecting to Chrome"
         try:
-            browser = await driver.chromium.connect_over_cdp(url)
+            async with asyncio.timeout(_CDP_ATTACH_TIMEOUT_SECONDS):
+                browser = await driver.chromium.connect_over_cdp(url)
+                if not browser.contexts:
+                    raise NetworkError(
+                        f"Attached to {url}, but Chrome exposed no browser context. "
+                        "This server will not start a second browser."
+                    )
+                self._context = browser.contexts[0]
+                stage = "opening a tab"
+                self._page = await self._context.new_page()
+        except TimeoutError:
+            raise NetworkError(
+                f"CDP timed out while {stage} at {url}. Check the connection and "
+                "look for unresponsive tabs in the shared Chrome. LinkedIn sign-in "
+                "was not checked. This server will not start a second browser."
+            ) from None
+        except NetworkError:
+            raise
         except Exception as exc:
             raise NetworkError(
-                f"Could not attach to the existing Chrome at {url} "
-                f"({type(exc).__name__}: {exc}). The web-headed tunnel or "
-                "agent-chrome is down. This server will not start a second browser."
-            ) from None
-        contexts = browser.contexts
-        if not contexts:
-            raise NetworkError(
-                f"Attached to {url}, but Chrome exposed no browser context. "
+                f"CDP failed while {stage} at {url} ({type(exc).__name__}: {exc}). "
+                "Check the web-headed tunnel and agent-chrome. "
                 "This server will not start a second browser."
-            )
-        # The first context is the default one: the persistent profile.
-        self._context = contexts[0]
-        self._page = await self._context.new_page()
+            ) from None
         self._watch_for_loss(self._context, self._page)
         watch_responses(self._page)
         logger.info("Attached to existing Chrome over CDP at %s (new tab)", url)

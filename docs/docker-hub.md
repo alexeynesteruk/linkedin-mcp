@@ -10,9 +10,9 @@ A Model Context Protocol (MCP) server that connects AI assistants to LinkedIn. A
 - **Own Profile**: Fetch the authenticated user's own profile to give agents self-context
 - **Profile Connections**: Send or accept connection requests. Omit the note or pass `""` to proceed without one. Whitespace-only notes and disallowed control characters are refused
 - **Sidebar Profiles**: Extract profile URLs from the sidebar recommendation sections on a profile page ("More profiles for you", "Explore premium profiles", "People you may know")
-- **Messaging**: List the inbox, read a conversation by username or thread ID, search messages by a nonblank keyword, archive a conversation by thread ID, and send a message with explicit confirmation, either as a reply inside an existing thread (by `thread_id` or `reply_to_conversation`) or to a profile (profile-based send may open a separate DM rather than reply in an existing thread)
+- **Messaging**: List the inbox, read a conversation by username or thread ID, search messages by a nonblank keyword, archive a conversation by thread ID, and send a message with explicit confirmation, either as a reply inside an existing thread (by `thread_id` or `reply_to_conversation`) or to a profile (profile-based send may open a separate DM rather than reply in an existing thread). An inbox list that stopped before `limit` is reported in `section_errors.inbox`
 - **Company Profiles**: Extract comprehensive company data, including the LinkedIn company URN id (used by LinkedIn's people-search `currentCompany` URL facet)
-- **Company Employees**: List employees at a company with optional keyword filtering
+- **Company Employees**: List employees at a company with optional keyword filtering. `max_scrolls` bounds people-list pager clicks, and an unfinished list is reported in `section_errors.employees`
 - **Company Search**: Search for companies by keyword
 - **Job Details**: Read a posting by ID, posting URL, or a search or collection link with one selected job
 - **Job Apply URL**: Read how a posting takes applications and the employer link for an external posting
@@ -24,10 +24,10 @@ A Model Context Protocol (MCP) server that connects AI assistants to LinkedIn. A
 - **Unsave Jobs**: Remove a job from the saved jobs through the job tracker
 - **Archive Jobs**: Move a job to the job tracker's archived tab
 - **Dismiss Jobs**: Dismiss a job from job search so later searches no longer show it
-- **People Search**: Search for people by keywords, location, connection degree, current company, `geo_urn`, and `connection_of`
+- **People Search**: Search for people by keywords, free-text location, connection degree, current company, `geo_urn`, `connection_of`, and `max_pages`
 - **Person Posts**: Get recent activity/posts from a person's profile
-- **Company Posts**: Get recent posts from a company's LinkedIn feed
-- **Home Feed**: Get recent posts from the authenticated user's LinkedIn home feed
+- **Company Posts**: Get recent posts from a company's LinkedIn feed. `max_scrolls` bounds how far the posts list is scrolled
+- **Home Feed**: Get recent posts from the authenticated user's LinkedIn home feed. `max_scrolls` bounds how far the feed is scrolled
 - **Post Search**: Search posts/content globally by keyword (the "Posts" tab) with optional recency, content-type, and sort filters
 - **Compact References**: Return typed per-section links alongside readable text without shipping full-page markdown
 - **Session Status**: Report whether a session is stored and what this process is doing, without opening the browser or naming paths
