@@ -1439,6 +1439,25 @@ async def _my_analytics_scenario() -> dict[str, Any]:
     )
 
 
+async def _notifications_scenario() -> dict[str, Any]:
+    recorder = TraceRecorder("get_notifications__partial", _COMMON_ALLOWED)
+    clock = FakeClock(recorder)
+    page = _page(recorder)
+    page.script("evaluate:scroll_main_region", True)
+    page.script(
+        "evaluate:root_content", _root("Ada replied"), _root("Bob mentioned you")
+    )
+    extractor = _extractor(page)
+    async with boundaries(recorder, clock):
+        with recorder.context("get_notifications", "notifications"):
+            result = await extractor.get_notifications(max_scrolls=1)
+    page.assert_clean()
+    return recorder.trace(
+        {"method": "get_notifications", "arguments": {"max_scrolls": 1}},
+        _complete_mapping_result(result, section_names=list(result["sections"])),
+    )
+
+
 async def _post_comments_scenario() -> dict[str, Any]:
     """A permalink read: a click, then two wheel scrolls, then extraction."""
     name = "get_post_comments__baseline"
@@ -1628,6 +1647,7 @@ TOOL_FACADE_METHODS = {
     "get_inbox",
     "get_my_profile",
     "get_pending_invitations",
+    "get_notifications",
     "get_post_comments",
     "get_saved_jobs",
     "get_job_apply_url",
@@ -1728,6 +1748,7 @@ async def build_policy_traces() -> dict[str, dict[str, Any]]:
         "withdraw-invitation.json": await _withdraw_scenario(),
         "pending-invitations.json": await _pending_invitations_scenario(),
         "my-analytics.json": await _my_analytics_scenario(),
+        "notifications.json": await _notifications_scenario(),
         "post-comments.json": await _post_comments_scenario(),
         "get-my-profile.json": await _get_my_profile_scenario(),
         "sidebar-profiles.json": await _sidebar_scenario(),

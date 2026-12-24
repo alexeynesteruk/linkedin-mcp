@@ -358,7 +358,7 @@
   {
     "name": "get_conversation",
     "title": "Get Conversation",
-    "description": "Read a specific messaging conversation.\n\nProvide either linkedin_username or thread_id to identify the conversation.\n\nWhen looked up by linkedin_username, resolution searches the messaging\ninbox for the participant's display name and click-visits every\nmatching row to capture its thread ID \u2014 LinkedIn's sidebar has no\nanchor hrefs or thread-id attributes, so this is the only available\npath. Each visit selects the row in the LinkedIn UI and may mark it\nas read. Pass thread_id directly to skip this enumeration.\n\nUsername resolution scans matching rows from a requested compose page\nfirst. Its indexable sequence ends before the first unresolved click,\nmissing matching click target, or admitted row that fails the existing\nexact display-name check. An index outside that verified prefix is\nrefused with its reason. Search is a fallback only when the inbox scan\nhas no observed matching result and no such barrier; it never\nsubstitutes a result after a stopped or gapped inbox scan. Pass a known\nthread_id to bypass username/index resolution.",
+    "description": "Read a specific messaging conversation.\n\nProvide either linkedin_username or thread_id to identify the conversation.\n\nWhen looked up by linkedin_username, resolution searches the messaging\ninbox for the participant's display name and click-visits every\nmatching row to capture its thread ID — LinkedIn's sidebar has no\nanchor hrefs or thread-id attributes, so this is the only available\npath. Each visit selects the row in the LinkedIn UI and may mark it\nas read. Pass thread_id directly to skip this enumeration.\n\nUsername resolution scans matching rows from a requested compose page\nfirst. Its indexable sequence ends before the first unresolved click,\nmissing matching click target, or admitted row that fails the existing\nexact display-name check. An index outside that verified prefix is\nrefused with its reason. Search is a fallback only when the inbox scan\nhas no observed matching result and no such barrier; it never\nsubstitutes a result after a stopped or gapped inbox scan. Pass a known\nthread_id to bypass username/index resolution.",
     "inputSchema": {
       "properties": {
         "linkedin_username": {
@@ -414,7 +414,7 @@
   {
     "name": "get_easy_apply_form",
     "title": "Get Easy Apply Form",
-    "description": "Read the questions of a job posting's Easy Apply form, without answering them.\n\nOpens Easy Apply and reads each step. Next is clicked only while\nLinkedIn accepts a step on its prefilled values. Nothing is typed,\nReview and Submit are never clicked, and the dialog is closed with its\ndraft discarded.",
+    "description": "Read the questions of a job posting's Easy Apply form, without answering them.\n\nAvoid jobs with a saved draft you want to keep. Closing the form\ndiscards the draft, including any draft LinkedIn resumes. The tool\nclicks Next only while LinkedIn accepts the prefilled values. It\nnever enters answers or clicks Review or Submit.",
     "inputSchema": {
       "properties": {
         "job_id": {
@@ -434,8 +434,8 @@
     },
     "annotations": {
       "readOnlyHint": false,
-      "destructiveHint": false,
-      "idempotentHint": true,
+      "destructiveHint": true,
+      "idempotentHint": false,
       "openWorldHint": true
     },
     "_meta": {
@@ -700,7 +700,7 @@
   {
     "name": "get_my_profile",
     "title": "Get My Profile",
-    "description": "Get the authenticated user's own LinkedIn profile.\n\nNavigates to /in/me/ and resolves the redirect to obtain the real\nusername before scraping, so the url field in the result is the actual\nprofile URL (e.g. linkedin.com/in/johndoe/) rather than /in/me/.",
+    "description": "Get the authenticated user's own LinkedIn profile.\n\nResolves /in/me/ from the redirect or the profile's own links. If it\nstays unresolved, returns the main profile and reports extra sections\nin section_errors with error_type unresolved_self_alias.",
     "inputSchema": {
       "properties": {
         "sections": {
@@ -745,6 +745,42 @@
       "fastmcp": {
         "tags": [
           "person",
+          "scraping"
+        ]
+      }
+    }
+  },
+  {
+    "name": "get_notifications",
+    "title": "Get Notifications",
+    "description": "Read recent notifications for the signed-in LinkedIn member.\n\nOpening the notifications page may clear the unread badge. This tool\ndoes not open individual notifications or click their action buttons.",
+    "inputSchema": {
+      "properties": {
+        "max_scrolls": {
+          "default": 4,
+          "maximum": 12,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum scrolls through the list (1-12, default 4)."
+        }
+      },
+      "type": "object",
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "feed",
+          "notifications",
           "scraping"
         ]
       }
@@ -1249,7 +1285,7 @@
             }
           ],
           "default": null,
-          "description": "Optional location filter (e.g., \"San Francisco\", \"Remote\")"
+          "description": "A place name (e.g., \"San Francisco\") or numeric LinkedIn\ngeo ID (e.g., \"103644278\"). The redesigned search may drop\nplace names. Numeric IDs are sent as geoId."
         },
         "max_pages": {
           "default": 3,
@@ -1646,7 +1682,7 @@
   {
     "name": "submit_easy_apply",
     "title": "Submit Easy Apply",
-    "description": "Answer a job posting's Easy Apply form, and send it when asked to.\n\nRead the form with get_easy_apply_form first: answers are keyed by the\nexact field labels it returned. confirm_submit is the only thing that\nclicks Submit. Without it the form is filled, read back and the draft\ndiscarded.",
+    "description": "Answer a job posting's Easy Apply form, and send it when asked to.\n\nUse the exact field labels returned by get_easy_apply_form. Only\nconfirm_submit=True sends the application. Even without submitting,\nLinkedIn may save answers and uploaded files to your account. Closing\nthe form discards the draft, including any draft LinkedIn resumes.\nOver HTTP or an attached Chrome, select a résumé already on LinkedIn.\nFile uploads require local stdio with a managed browser.",
     "inputSchema": {
       "properties": {
         "job_id": {

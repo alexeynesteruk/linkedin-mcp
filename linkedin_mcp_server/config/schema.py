@@ -152,7 +152,13 @@ def _normalized_cdp_url(value: str) -> str:
     The value is not quoted in errors: a URL can carry credentials.
     """
     raw = value.strip()
-    parts = urlsplit(raw)
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        raise ConfigurationError("cdp_url has an invalid host or port.") from None
+    if port == 0:
+        raise ConfigurationError("cdp_url port must be between 1 and 65535.")
     if parts.scheme not in {"http", "https"} or not parts.hostname:
         raise ConfigurationError(
             "cdp_url must be an http(s) URL with a host, "
@@ -160,6 +166,9 @@ def _normalized_cdp_url(value: str) -> str:
         )
     if parts.username is not None or parts.password is not None:
         raise ConfigurationError("cdp_url must not include credentials.")
+    # The endpoint appears in health output and connection diagnostics.
+    if parts.query or parts.fragment:
+        raise ConfigurationError("cdp_url must not include a query or fragment.")
     if not is_loopback_host(parts.hostname):
         raise ConfigurationError(
             "cdp_url must be a loopback address. On the VM that is "
@@ -594,8 +603,9 @@ class AppConfig:
             # name both remedies.
             logger.warning(
                 "HTTP transport is binding to %s, which is reachable from "
-                "outside this machine. The MCP endpoint has no authentication, "
-                "so anyone who can reach that address can use your LinkedIn "
+                "outside this machine. Without LINKEDIN_HTTP_TOKEN the MCP "
+                "endpoint has no authentication, so anyone who can reach "
+                "that address can use your LinkedIn "
                 "session. Host and origin checking is not access control; it "
                 "stops a website from pointing a name at this server, not "
                 "someone who can reach the address. Outside Docker, use "

@@ -818,7 +818,9 @@ def _http_app_token() -> str | None:
     if raw is None:
         return None
     token = raw.strip()
-    return token or None
+    if not token:
+        raise ConfigurationError("LINKEDIN_HTTP_TOKEN must be non-empty when set.")
+    return token
 
 
 def _exit_on_a_bad_setting(error: ConfigurationError) -> NoReturn:
@@ -1029,6 +1031,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
         except KeyboardInterrupt:
             exit_gracefully(0)
+
+        except ConfigurationError as e:
+            _exit_on_a_bad_setting(e)
 
         except Exception as e:
             logger.exception(f"Server runtime error: {e}")

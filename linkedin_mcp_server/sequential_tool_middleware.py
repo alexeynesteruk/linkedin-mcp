@@ -22,6 +22,7 @@ from linkedin_mcp_server.daemon_liveness import (
 )
 from linkedin_mcp_server.exceptions import BrowserBusyError
 from linkedin_mcp_server.profile_lease import ProfileLease, get_profile_lease
+from linkedin_mcp_server.session_status import SESSION_STATUS_TOOL_NAMES
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +86,7 @@ def _lost_browser_message(
 #: ``tools/meta.py`` registers the health and ping names. ``get_session_status``
 #: reads the same local state and must answer while a scrape holds the browser.
 LOCK_FREE_TOOL_NAMES: frozenset[str] = frozenset(
-    {"linkedin_health", "linkedin_ping", "get_session_status"}
+    {"linkedin_health", "linkedin_ping", *SESSION_STATUS_TOOL_NAMES}
 )
 
 

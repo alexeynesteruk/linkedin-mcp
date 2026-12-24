@@ -450,9 +450,9 @@ def register_person_tools(
         """
         Get the authenticated user's own LinkedIn profile.
 
-        Navigates to /in/me/ and resolves the redirect to obtain the real
-        username before scraping, so the url field in the result is the actual
-        profile URL (e.g. linkedin.com/in/johndoe/) rather than /in/me/.
+        Resolves /in/me/ from the redirect or the profile's own links. If it
+        stays unresolved, returns the main profile and reports extra sections
+        in section_errors with error_type unresolved_self_alias.
 
         Args:
             ctx: FastMCP context for progress reporting
@@ -465,7 +465,7 @@ def register_person_tools(
 
         Returns:
             Dict with url, sections (name -> raw text), and optional references and section_errors.
-            The url field reflects the resolved profile URL, revealing the real username.
+            The url field is the resolved profile URL when available, otherwise /in/me/.
             Sections may be absent if extraction yielded no content for that page.
             contact_info is read only from an accepted contact-overlay root. If no such root
             is found, the section is omitted and section_errors explains the failure;

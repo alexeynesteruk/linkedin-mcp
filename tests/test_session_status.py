@@ -165,6 +165,19 @@ async def test_it_answers_while_another_call_holds_the_browser(
     assert status.structured_content["browser"]["calls_in_flight"] == 1
 
 
+async def test_status_alias_never_acquires_the_browser_or_checks_for_updates(
+    quiet_lifespan, monkeypatch, forbid_effects
+):
+    monkeypatch.setenv("LINKEDIN_MCP_TOOL_ALIASES", "true")
+    server = create_mcp_server()
+    forbid_effects()
+
+    async with Client(server) as client:
+        result = await client.call_tool("linkedin_get_session_status", {})
+
+    assert result.structured_content["scope"] == "serving_process"
+
+
 async def test_asking_does_not_reset_the_idle_clock(server, monkeypatch):
     ended = time.monotonic() - 42.0
     monkeypatch.setattr(driver, "_last_activity", ended)
@@ -536,11 +549,7 @@ async def test_a_session_published_while_answering_is_reported_consistently(
     def published_after_the_first_read(*_args, **_kwargs):
         return next(reads)
 
-    for module in ("session_status", "bootstrap"):
-        monkeypatch.setattr(
-            f"linkedin_mcp_server.{module}._auth_ready",
-            published_after_the_first_read,
-        )
+    monkeypatch.setattr(bootstrap, "_auth_ready", published_after_the_first_read)
 
     status = await _status(server)
 

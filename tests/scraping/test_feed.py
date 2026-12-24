@@ -232,6 +232,26 @@ class TestFeedScrollCeiling:
         )
         return lambda: page.emit("response", response)
 
+    async def test_short_deadline_keeps_loaded_posts_and_reports_partial_data(self):
+        recorder = TraceRecorder(
+            "feed-time-budget",
+            _COMMON_ALLOWED | {"response.body.start", "response.body.finish"},
+        )
+        clock = FakeClock(recorder)
+        page = _page(recorder).script("evaluate:root_content", _root("Feed content"))
+        page.script("mouse.wheel", self._one_batch_per_wheel(page, 1))
+        async with boundaries(recorder, clock):
+            with (
+                recorder.context("extract_feed", "feed"),
+                patch.object(anyio, "current_effective_deadline", return_value=9.0),
+                patch.object(anyio, "current_time", return_value=0.0),
+            ):
+                result = await _scraper(page).extract_feed(num_posts=5)
+        assert result.text == "Feed content"
+        assert len(result.references) == 1
+        assert result.error and result.error["error_type"] == "list_incomplete"
+        page.assert_clean()
+
     async def test_a_producing_feed_is_truncated_at_the_twelfth_scroll(self):
         recorder = TraceRecorder(
             "feed-scroll-ceiling",
@@ -939,3 +959,90 @@ class TestFeedToolDeadline:
 
         with pytest.raises(ToolError, match="timed out"):
             await self._call(use_session=False)
+
+
+class TestNotifications:
+    URL = "https://www.linkedin.com/notifications/"
+
+    async def test_merges_virtualized_windows_and_marks_unfinished_list(self):
+        recorder = TraceRecorder("notifications", _COMMON_ALLOWED)
+        page = _page(recorder)
+        page.script("evaluate:scroll_main_region", True, True)
+        page.script(
+            "evaluate:root_content",
+            _root(
+                "Ada reacted\nBob replied",
+                [{"href": "https://www.linkedin.com/in/ada/", "text": "Ada"}],
+            ),
+            _root("Bob replied\nCarla mentioned you"),
+            _root(
+                "Carla mentioned you\nDan posted",
+                [{"href": "https://www.linkedin.com/feed/update/urn:li:activity:123/"}],
+            ),
+        )
+
+        async with boundaries(recorder, FakeClock(recorder)):
+            result = await _scraper(page).get_notifications(max_scrolls=2)
+        page.assert_clean()
+        assert result["url"] == self.URL
+        assert result["sections"] == {
+            "notifications": "Ada reacted\nBob replied\nCarla mentioned you\nDan posted"
+        }
+        assert [ref["url"] for ref in result["references"]["notifications"]] == [
+            "/in/ada/",
+            "/feed/update/urn:li:activity:123/",
+        ]
+        assert (
+            result["section_errors"]["notifications"]["error_type"] == "list_incomplete"
+        )
+
+    async def test_stops_at_a_stable_end_and_caps_links(self):
+        recorder = TraceRecorder("notifications", _COMMON_ALLOWED)
+        page = _page(recorder)
+        page.script("evaluate:scroll_main_region", False, False, False)
+        snapshot = _root(
+            "Updates\nAbout\nAccessibility",
+            [
+                {
+                    "href": f"https://www.linkedin.com/in/actor-{i}/",
+                    "text": f"Actor {i}",
+                }
+                for i in range(55)
+            ],
+        )
+        page.script("evaluate:root_content", *([snapshot] * 4))
+        async with boundaries(recorder, FakeClock(recorder)):
+            result = await _scraper(page).get_notifications()
+        page.assert_clean()
+        assert result["sections"] == {"notifications": "Updates"}
+        assert "section_errors" not in result
+        assert len(result["references"]["notifications"]) == 50
+
+    @pytest.mark.parametrize("case", ["body", "redirect", "chrome"])
+    async def test_wrong_page_or_missing_content_never_supplies_links(self, case):
+        recorder = TraceRecorder("notifications", _COMMON_ALLOWED)
+        page = _page(recorder)
+        snapshot = _root(
+            "About\nAccessibility" if case == "chrome" else "Private text",
+            [{"href": "https://www.linkedin.com/in/ada/", "text": "Ada"}],
+        )
+        if case == "body":
+            snapshot["source"] = "body"
+        scraper = _scraper(page)
+
+        async def read(*args):
+            if case == "redirect":
+                page.url = "https://www.linkedin.com/messaging/"
+            return snapshot
+
+        async with boundaries(recorder, FakeClock(recorder)):
+            with patch.object(
+                scraper._content, "_extract_root_content", side_effect=read
+            ):
+                result = await scraper.get_notifications()
+        assert result["sections"] == {}
+        assert "references" not in result
+        error = result["section_errors"]["notifications"]
+        assert error["error_type"] == (
+            "rate_limit" if case == "chrome" else "RuntimeError"
+        )

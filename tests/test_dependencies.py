@@ -81,6 +81,10 @@ class TestHandleAuthError:
         with (
             patch("linkedin_mcp_server.dependencies.get_config", return_value=cfg),
             patch(
+                "linkedin_mcp_server.dependencies.current_login_generation",
+                side_effect=AssertionError("CDP auth read the local profile"),
+            ),
+            patch(
                 "linkedin_mcp_server.dependencies.close_browser",
                 new_callable=AsyncMock,
             ) as mock_close,

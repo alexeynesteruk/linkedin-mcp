@@ -55,6 +55,7 @@ def _make_mock_extractor(scrape_result: dict) -> MagicMock:
     mock.get_my_analytics = AsyncMock(return_value=scrape_result)
     mock.search_companies = AsyncMock(return_value=scrape_result)
     mock.search_posts = AsyncMock(return_value=scrape_result)
+    mock.get_notifications = AsyncMock(return_value=scrape_result)
     mock.get_post_comments = AsyncMock(return_value=scrape_result)
     mock.get_company_employees = AsyncMock(return_value=scrape_result)
     mock.get_pending_invitations = AsyncMock(return_value=scrape_result)
@@ -466,6 +467,7 @@ async def test_invalid_reference_is_rejected_before_extractor(
             },
         ),
         ("feed", "get_feed", {}),
+        ("feed", "get_notifications", {}),
         (
             "feed",
             "get_post_comments",
@@ -3274,6 +3276,21 @@ class TestGetPostCommentsTool:
 
 
 class TestFeedTools:
+    async def test_get_notifications(self, mock_context, serve_extractor):
+        from linkedin_mcp_server.tools.feed import register_feed_tools
+
+        expected = {
+            "url": "https://www.linkedin.com/notifications/",
+            "sections": {"notifications": "Ada replied"},
+        }
+        extractor = _make_mock_extractor(expected)
+        serve_extractor(extractor)
+        mcp = FastMCP("test")
+        register_feed_tools(mcp)
+        tool_fn = await get_tool_fn(mcp, "get_notifications")
+        assert await tool_fn(mock_context, max_scrolls=2) == expected
+        extractor.get_notifications.assert_awaited_once_with(max_scrolls=2)
+
     async def test_get_feed_success(self, mock_context, serve_extractor):
         mock_extractor = MagicMock()
         mock_extractor.extract_feed = AsyncMock(
@@ -3377,6 +3394,24 @@ class TestFeedTools:
             result["section_errors"]["feed"]["error_message"]
             == RATE_LIMITED_SECTION_TEXT
         )
+
+    async def test_get_feed_preserves_partial_results(
+        self, mock_context, serve_extractor
+    ):
+        from linkedin_mcp_server.tools.feed import register_feed_tools
+
+        error = {"error_type": "list_incomplete", "error_message": "Time limit"}
+        extractor = MagicMock()
+        extractor.extract_feed = AsyncMock(
+            return_value=ExtractedSection(text="One post", references=[], error=error)
+        )
+        mcp = FastMCP("test")
+        register_feed_tools(mcp)
+        serve_extractor(extractor)
+        tool = await get_tool_fn(mcp, "get_feed")
+        result = await tool(mock_context)
+        assert result["sections"]["feed"] == "One post"
+        assert result["section_errors"]["feed"] == error
 
     async def test_get_feed_returns_section_errors(self, mock_context, serve_extractor):
         mock_extractor = MagicMock()
@@ -3889,6 +3924,7 @@ class TestToolTimeouts:
             "get_pending_invitations",
             "withdraw_invitation",
             "get_feed",
+            "get_notifications",
             "search_posts",
             "close_session",
             "get_session_status",
@@ -3934,6 +3970,7 @@ class TestToolTimeouts:
             "get_pending_invitations",
             "withdraw_invitation",
             "get_feed",
+            "get_notifications",
             "search_posts",
             "close_session",
             "get_session_status",

@@ -135,7 +135,9 @@ def register_job_tools(
         Args:
             keywords: Search keywords (e.g., "software engineer", "data scientist")
             ctx: FastMCP context for progress reporting
-            location: Optional location filter (e.g., "San Francisco", "Remote")
+            location: A place name (e.g., "San Francisco") or numeric LinkedIn
+                geo ID (e.g., "103644278"). The redesigned search may drop
+                place names. Numeric IDs are sent as geoId.
             max_pages: Maximum number of result pages to load (1-10, default 3)
             date_posted: Filter by posting date (past_hour, past_24_hours, past_week, past_month)
             job_type: Filter by job type, comma-separated (full_time, part_time, contract, temporary, volunteer, internship, other)
@@ -335,8 +337,8 @@ def register_job_tools(
         title="Get Easy Apply Form",
         annotations={
             "readOnlyHint": False,
-            "destructiveHint": False,
-            "idempotentHint": True,
+            "destructiveHint": True,
+            "idempotentHint": False,
             "openWorldHint": True,
         },
         tags={"job", "scraping"},
@@ -345,10 +347,10 @@ def register_job_tools(
         """
         Read the questions of a job posting's Easy Apply form, without answering them.
 
-        Opens Easy Apply and reads each step. Next is clicked only while
-        LinkedIn accepts a step on its prefilled values. Nothing is typed,
-        Review and Submit are never clicked, and the dialog is closed with its
-        draft discarded.
+        Avoid jobs with a saved draft you want to keep. Closing the form
+        discards the draft, including any draft LinkedIn resumes. The tool
+        clicks Next only while LinkedIn accepts the prefilled values. It
+        never enters answers or clicks Review or Submit.
 
         Args:
             job_id: LinkedIn job ID (e.g., "4252026496", "3856789012")
@@ -397,10 +399,12 @@ def register_job_tools(
         """
         Answer a job posting's Easy Apply form, and send it when asked to.
 
-        Read the form with get_easy_apply_form first: answers are keyed by the
-        exact field labels it returned. confirm_submit is the only thing that
-        clicks Submit. Without it the form is filled, read back and the draft
-        discarded.
+        Use the exact field labels returned by get_easy_apply_form. Only
+        confirm_submit=True sends the application. Even without submitting,
+        LinkedIn may save answers and uploaded files to your account. Closing
+        the form discards the draft, including any draft LinkedIn resumes.
+        Over HTTP or an attached Chrome, select a résumé already on LinkedIn.
+        File uploads require local stdio with a managed browser.
 
         Args:
             job_id: LinkedIn job ID (e.g., "4252026496", "3856789012")

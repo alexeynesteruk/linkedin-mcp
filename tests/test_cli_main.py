@@ -1198,6 +1198,23 @@ class TestForwardingToASharedOwner:
         assert built["http_auth_token"] == "app-token"
         assert "auth_token" not in built
 
+    @pytest.mark.parametrize("token", ["", "  \t "])
+    def test_a_blank_http_token_never_starts_an_unauthenticated_server(
+        self, monkeypatch, capsys, token
+    ):
+        config = self._config(daemon_enabled=False, transport="streamable-http")
+        _patch_main_dependencies(monkeypatch, config)
+        monkeypatch.setenv("LINKEDIN_HTTP_TOKEN", token)
+        build = MagicMock()
+        monkeypatch.setattr(cli_main, "create_mcp_server", build)
+
+        with pytest.raises(SystemExit) as stopped:
+            cli_main.main([])
+
+        assert stopped.value.code == 1
+        assert "LINKEDIN_HTTP_TOKEN" in capsys.readouterr().err
+        build.assert_not_called()
+
     def test_an_interactively_chosen_http_transport_elects_no_daemon(
         self, monkeypatch: pytest.MonkeyPatch
     ):

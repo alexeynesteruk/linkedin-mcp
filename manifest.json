@@ -156,6 +156,10 @@
       "description": "Get recent posts from the authenticated user's LinkedIn home feed"
     },
     {
+      "name": "get_notifications",
+      "description": "Read recent LinkedIn notifications. Visiting the page may clear the unread badge."
+    },
+    {
       "name": "get_post_comments",
       "description": "Get a single LinkedIn post with its paginated comment thread and replies, from a /feed/update/ or /posts/ permalink"
     },

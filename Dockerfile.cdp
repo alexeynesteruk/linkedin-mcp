@@ -33,7 +33,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
     LINKEDIN_TRACE_MODE=off \
     LINKEDIN_MCP_CHECK_FOR_UPDATES=off
 
-COPY --chmod=0755 docker-entrypoint-cdp.sh /usr/local/bin/linkedin-cdp-entrypoint
+COPY docker-entrypoint-cdp.sh /usr/local/bin/linkedin-cdp-entrypoint
+RUN chmod 0755 /usr/local/bin/linkedin-cdp-entrypoint
 
 USER 1600:1600
 

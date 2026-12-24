@@ -418,6 +418,21 @@ class TestLoneSurrogate:
             normalize("\ud800")
 
 
+@pytest.mark.parametrize(
+    ("normalize", "value"),
+    [
+        (normalize_person_identifier, "/in/alice;other"),
+        (normalize_company_identifier, "/company/acme;other"),
+        (normalize_job_id, "/jobs/view/123;other"),
+        (normalize_reply_thread_id, "/messaging/thread/2-abc;other"),
+        (normalize_person_identifier, "https://example.org@www.linkedin.com/in/alice/"),
+    ],
+)
+def test_a_reference_cannot_silently_drop_part_of_its_target(normalize, value):
+    with pytest.raises(InvalidReferenceError):
+        normalize(value)
+
+
 class TestDotSegmentsAnywhere:
     """A browser resolves dot segments across the whole path before it asks for
     anything, so reading the route and the segment after it answers about a

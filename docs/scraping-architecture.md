@@ -59,7 +59,7 @@ a page-owning collaborator.
 - `contracts` -> `identifiers`, `link_metadata`
 - `conversations` -> `content`, `contracts`, `identifiers`, `link_metadata`, `navigation`, `profile_page`, `session`, `text`
 - `extractor` -> `analytics`, `capture`, `company`, `connection_actions`, `content`, `contracts`, `conversations`, `feed`, `invitations`, `job_pages`, `job_policy`, `jobs`, `message_sender`, `navigation`, `person`, `post_comments`, `posts`, `profile_page`, `session`, `text`
-- `feed` -> `content`, `contracts`, `feed_payload`, `navigation`, `session`, `text`
+- `feed` -> `content`, `contracts`, `feed_payload`, `link_metadata`, `list_scroll`, `navigation`, `session`, `text`
 - `feed_payload` -> `link_metadata`
 - `fields` -> `capture`, `contracts`
 - `identifiers` -> _(none)_
@@ -95,6 +95,7 @@ a page-owning collaborator.
 - `get_job_apply_url`
 - `get_my_analytics`
 - `get_my_profile`
+- `get_notifications`
 - `get_page_text`
 - `get_pending_invitations`
 - `get_post_comments`

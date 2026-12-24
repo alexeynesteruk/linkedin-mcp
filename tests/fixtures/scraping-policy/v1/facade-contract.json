@@ -68,6 +68,10 @@
         "coroutine": true,
         "signature": "(self, sections: 'set[str] | None' = None, callbacks: 'ProgressCallback | None' = None, max_scrolls: 'int | None' = None) -> 'dict[str, Any]'"
       },
+      "get_notifications": {
+        "coroutine": true,
+        "signature": "(self, max_scrolls: 'int' = 4) -> 'dict[str, Any]'"
+      },
       "get_page_text": {
         "coroutine": true,
         "signature": "(self) -> 'str'"
@@ -159,6 +163,7 @@
       "get_job_apply_url",
       "get_my_analytics",
       "get_my_profile",
+      "get_notifications",
       "get_pending_invitations",
       "get_post_comments",
       "get_saved_jobs",
@@ -685,6 +690,25 @@
           "type": "object"
         }
       },
+      "get_notifications": {
+        "input": {
+          "additionalProperties": false,
+          "properties": {
+            "max_scrolls": {
+              "default": 4,
+              "description": "Maximum scrolls through the list (1-12, default 4).",
+              "maximum": 12,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
       "get_pending_invitations": {
         "input": {
           "additionalProperties": false,
@@ -1062,7 +1086,7 @@
                 }
               ],
               "default": null,
-              "description": "Optional location filter (e.g., \"San Francisco\", \"Remote\")"
+              "description": "A place name (e.g., \"San Francisco\") or numeric LinkedIn\ngeo ID (e.g., \"103644278\"). The redesigned search may drop\nplace names. Numeric IDs are sent as geoId."
             },
             "max_pages": {
               "default": 3,

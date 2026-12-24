@@ -165,7 +165,7 @@ def dropped_filters_section_error(names: list[str], landed: str) -> dict[str, st
     had none.
 
     Of the parameters this server sends, the redesigned route keeps only the
-    keywords, `f_TPR`, `f_AL` and `start`, and it reads a location and a work
+    keywords, `geoId`, `f_TPR`, `f_AL` and `start`. It reads a place name and a work
     type from the words of the query instead, so there the message says where
     they go. Measured: "remote forward deployed engineer in France" returned
     remote postings in France. Only when one of those two is what was dropped:
