@@ -13,6 +13,7 @@ from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import BeforeValidator, Field
 
+from linkedin_mcp_server.account_safety import guarded
 from linkedin_mcp_server.callbacks import MCPContextProgressCallback
 from linkedin_mcp_server.config.schema import DEFAULT_TOOL_TIMEOUT_SECONDS
 from linkedin_mcp_server.core.exceptions import (
@@ -78,6 +79,32 @@ def _stringify_ids(items: list[Any]) -> list[Any]:
 StrList = Annotated[list[str], BeforeValidator(_coerce_str_list)]
 
 
+def _minimal_people_result(result: dict[str, Any]) -> dict[str, Any]:
+    # Rebuild both representations before FastMCP serializes them. Dropping
+    # only references would still expose every biography in the raw text.
+    paths: list[str] = []
+    for ref in result.get("references", {}).get("search_results", []):
+        if ref.get("kind") != "person":
+            continue
+        path = ref.get("url", "").split("?", 1)[0].split("#", 1)[0]
+        if path.startswith("/in/") and path not in paths:
+            paths.append(path)
+        if len(paths) == 3:
+            break
+    answer: dict[str, Any] = {
+        "url": "https://www.linkedin.com/search/results/people/",
+        "sections": {
+            "search_results": "\n".join(paths) or "No profile links returned."
+        },
+        "references": {
+            "search_results": [{"kind": "person", "url": path} for path in paths]
+        },
+    }
+    if result.get("section_errors"):
+        answer["warnings"] = ["Incomplete search. Do not repeat automatically."]
+    return answer
+
+
 def register_person_tools(
     mcp: FastMCP, *, tool_timeout: float = DEFAULT_TOOL_TIMEOUT_SECONDS
 ) -> None:
@@ -96,55 +123,31 @@ def register_person_tools(
         max_scrolls: Annotated[int, Field(ge=1, le=50)] | None = None,
     ) -> dict[str, Any]:
         """
-        Get a specific person's LinkedIn profile.
+        Get a specific person's LinkedIn profile. The account policy allows
+        only the main page of an explicitly requested person, no extra sections.
 
         Args:
             linkedin_username: LinkedIn username (e.g., "stickerdaniel", "williamhgates"). A full profile URL is accepted too and is reduced to the username.
             ctx: FastMCP context for progress reporting
-            sections: Comma-separated list of extra sections to scrape.
-                The main profile page is always included.
-                Available sections: experience, education, interests, honors, volunteering, languages, certifications, skills, projects, contact_info, posts, comments
-                Examples: "experience,education", "contact_info", "skills,projects", "honors,languages", "posts", "comments"
-                Default (None) scrapes only the main profile page.
-            max_scrolls: Maximum pagination attempts per section to load more content.
-                On detail sections (experience, certifications, skills, etc.) this
-                is the max number of "Show more" button clicks. On activity/posts/comments
-                it is the max scroll-to-bottom iterations. Applies to all sections
-                in this call. Default (None) uses 5 for detail sections and 10 for
-                posts. Increase when a profile has many items in a section
-                (e.g., 30+ certifications, max_scrolls=20). To avoid slowing down
-                other sections, request heavy sections in a separate call.
-                section_errors.main_profile.error_type "page_incomplete" means the
-                main page was still loading when the read stopped; the text was
-                kept and calling again may return more.
+            sections: Omit this field. Only main_profile is available for another person.
+            max_scrolls: Retained for compatibility. The server never scrolls this profile.
 
         Returns:
-            Dict with url, sections (name -> raw text), and optional references and section_errors.
-            Sections may be absent if extraction yielded no content for that page.
-            contact_info is read only from an accepted contact-overlay root. If no such root
-            is found, the section is omitted and section_errors explains the failure;
-            underlying profile text and links are never substituted. Existing suspected
-            rate-limit retry and stop behavior is retained.
-            Includes unknown_sections when unrecognised names are passed.
-            The LLM should parse the raw text in each section.
+            The main page and any section errors. Do not repeat an incomplete read.
         """
         try:
             linkedin_username = normalize_person_identifier(linkedin_username)
             extractor = await get_ready_extractor(ctx, tool_name="get_person_profile")
             requested, unknown = parse_person_sections(sections)
 
-            logger.info(
-                "Scraping profile: %s (sections=%s)",
-                linkedin_username,
-                sections,
-            )
+            logger.info("Reading profile")
 
             cb = MCPContextProgressCallback(ctx)
             result = await extractor.scrape_person(
                 linkedin_username,
                 requested,
                 callbacks=cb,
-                max_scrolls=max_scrolls,
+                max_scrolls=0 if guarded() else max_scrolls,
             )
 
             if unknown:
@@ -174,52 +177,29 @@ def register_person_tools(
         current_company: str | None = None,
         geo_urn: StrList | None = None,
         connection_of: str | None = None,
-        max_pages: Annotated[int, Field(ge=1, le=10)] = 1,
+        max_pages: Annotated[int, Field(ge=1, le=1)] = 1,
     ) -> dict[str, Any]:
         """
-        Search for people on LinkedIn.
+        Search for people on LinkedIn. This server requires targeted mode,
+        nonblank keywords and one page. No connection expansion. Returns
+        at most three profile paths. Never follow the results automatically.
 
         Args:
-            keywords: Search keywords (e.g., "software engineer", "recruiter at Google")
-            ctx: FastMCP context for progress reporting
-            location: Optional free-text location filter (e.g., "New York").
-                LinkedIn often ignores it; prefer geo_urn.
+            keywords: A specific, nonblank query requested by the user.
+            ctx: FastMCP context for progress reporting.
+            location: Optional free-text filter. Prefer geo_urn for location filtering.
             network: Optional connection-degree filter. Each element is one of
                 "F" (1st-degree), "S" (2nd-degree), "O" (3rd-degree and beyond).
                 Example: ["F"] to only return 1st-degree connections. A single
                 token ("F") or a comma-separated string ("F,S") is also
                 accepted, for clients that cannot transmit an array.
-            current_company: Optional current-employer filter. LinkedIn's
-                currentCompany facet only filters on the numeric company URN id
-                (e.g. "1115" for SAP); plain company names are accepted by the
-                URL but ignored by LinkedIn and return the unfiltered result
-                set. Look up a company's URN via get_company_profile -- it is
-                exposed under references["about"]. For company-wide employee
-                demographics (location/education/function breakdown) plus a
-                slug-based lookup, use get_company_employees instead.
-            geo_urn: Optional location facet: numeric LinkedIn geo URN ids,
-                e.g. ["103644278"] for the United States. This is the filter
-                LinkedIn's own Locations facet applies. Find an id by applying
-                that filter on linkedin.com and copying geoUrn from the URL. A
-                single id or a comma-separated string is also accepted.
-            connection_of: Optional profile id (e.g. "ACoAAB...") limiting
-                results to that member's connections. Combine with
-                network=["F"] to list the mutual connections you share with
-                them; keywords may be "". Take the id from get_person_profile's
-                "profile_urn"; a vanity name is refused, because LinkedIn
-                ignores it and returns unfiltered results. LinkedIn also
-                drops the filter, without saying so, when the member is
-                3rd-degree or beyond (you share no connections): the result
-                is then your unfiltered network, not an empty list.
-            max_pages: Result pages to load, about 10 people each (1-10,
-                default 1). Stops early once a page adds no new profiles.
+            current_company: Optional numeric company ID.
+            geo_urn: Optional numeric location identifiers.
+            connection_of: Network expansion is disabled. Omit this field.
+            max_pages: Only one page is permitted. The server does not scroll for more results.
 
         Returns:
-            Dict with url, sections (name -> raw text), and optional references.
-            With several pages, search_results separates them with a line
-            holding three dashes.
-            The LLM should parse the raw text to extract individual people and
-            their profiles, and should only take profile links from references.
+            Up to three profile paths without search text, biographies or contact details.
         """
         try:
             # The builder refuses a filter LinkedIn would ignore. Doing it here
@@ -240,17 +220,7 @@ def register_person_tools(
                 raise ToolError(str(e)) from e
 
             extractor = await get_ready_extractor(ctx, tool_name="search_people")
-            logger.info(
-                "Searching people: keywords='%s', location='%s', network=%s, "
-                "current_company='%s', geo_urn=%s, connection_of='%s', max_pages=%d",
-                keywords,
-                location,
-                network,
-                current_company,
-                geo_urn,
-                connection_of,
-                max_pages,
-            )
+            logger.info("Starting people search")
 
             await ctx.report_progress(
                 progress=0, total=100, message="Starting people search"
@@ -275,7 +245,7 @@ def register_person_tools(
 
             await ctx.report_progress(progress=100, total=100, message="Complete")
 
-            return result
+            return _minimal_people_result(result) if guarded() else result
 
         except AuthenticationError as e:
             try:
@@ -357,11 +327,7 @@ def register_person_tools(
             if note and (reason := invalid_note_reason(note)):
                 raise InvalidReferenceError(reason)
             extractor = await get_ready_extractor(ctx, tool_name="connect_with_person")
-            logger.info(
-                "Connecting with person: %s (note=%s)",
-                linkedin_username,
-                note is not None,
-            )
+            logger.info("Starting connection request")
 
             await ctx.report_progress(
                 progress=0,
@@ -397,12 +363,7 @@ def register_person_tools(
         ctx: Context,
     ) -> dict[str, Any]:
         """
-        Get profile links from sidebar recommendation sections on a LinkedIn profile page.
-
-        Extracts profiles from "More profiles for you", "Explore premium profiles",
-        and "People you may know" sidebar sections. Follows "Show all" links to
-        return the full list from each section. Sections that redirect to
-        linkedin.com/premium are skipped.
+        Disabled by account policy. Do not call or attempt alternative member discovery.
 
         Args:
             linkedin_username: LinkedIn username of the profile page to scrape; a full profile URL is accepted too
@@ -416,7 +377,7 @@ def register_person_tools(
         try:
             linkedin_username = normalize_person_identifier(linkedin_username)
             extractor = await get_ready_extractor(ctx, tool_name="get_sidebar_profiles")
-            logger.info("Getting sidebar profiles for: %s", linkedin_username)
+            logger.info("Reading sidebar")
 
             await ctx.report_progress(
                 progress=0, total=100, message="Extracting sidebar profiles"

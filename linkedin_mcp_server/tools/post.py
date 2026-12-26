@@ -53,6 +53,10 @@ def register_post_tools(
         from get_feed (your own home feed) and get_company_posts (one
         company's page).
 
+        The optional posts list pairs visible excerpts with their permalinks.
+        Unresolved cards have a null permalink. Never match page-wide links by
+        position or automatically open a result.
+
         Args:
             keywords: Search keywords (e.g., "Buscamos Unity", "AI automation hiring")
             ctx: FastMCP context for progress reporting
@@ -77,11 +81,7 @@ def register_post_tools(
             references (post authors, companies, linked jobs, and kind
             "feed_post" permalinks read from the page's payload responses —
             /feed/update/<urn>/ or /posts/<slug>, both valid permalinks) and
-            section_errors. The DOM carries no per-post permalink anchors;
-            captured permalinks are not aligned to result order. The LLM
-            should parse the raw text to extract each post's author,
-            headline/role, company, body, posted date, and reaction/comment
-            counts.
+            section_errors.
         """
         try:
             try:

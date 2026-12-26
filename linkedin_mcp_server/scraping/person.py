@@ -11,6 +11,7 @@ import re
 
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from linkedin_mcp_server.account_safety import guarded, stop_on_warning
 from linkedin_mcp_server.config.schema import DEFAULT_TOOL_TIMEOUT_SECONDS
 from linkedin_mcp_server.core.auth import is_linkedin_landing
 from linkedin_mcp_server.core.browser_loss import raise_if_browser_lost
@@ -285,6 +286,7 @@ class PersonScraper:
                             plan=spec.plan,
                         )
                         if extracted.text == RATE_LIMITED_SECTION_TEXT:
+                            stop_on_warning()
                             logger.info(
                                 "Reuse path soft-rate-limited; falling back "
                                 "to extract_page for retry parity"
@@ -653,7 +655,9 @@ class PersonScraper:
             extracted = await self._capture.capture(
                 page_url,
                 section_name="search_results",
-                plan=CapturePlan(CaptureMode.SEARCH_RESULTS),
+                plan=CapturePlan(
+                    CaptureMode.SEARCH_RESULTS, max_scrolls=0 if guarded() else None
+                ),
             )
             slowest_page = max(slowest_page, self._session.monotonic() - page_started)
             if extracted.text == RATE_LIMITED_SECTION_TEXT:

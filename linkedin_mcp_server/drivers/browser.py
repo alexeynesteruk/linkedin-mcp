@@ -14,6 +14,7 @@ from pathlib import Path
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from typing import Any, TypeVar
 
+from linkedin_mcp_server import account_safety
 from linkedin_mcp_server.common_utils import harden_linkedin_tree, secure_mkdir
 from linkedin_mcp_server.core import (
     AuthenticationError,
@@ -1357,6 +1358,16 @@ async def release_profile_if_idle_or_requested() -> bool:
     # hands over as soon as the call finishes.
     if _calls_in_flight > 0:
         return False
+
+    # Close only our tab in attach mode. A refusal can arrive after the
+    # call that sent the request, while the page still has background work.
+    observed = _browser_lease
+    held = await account_safety.idle_hold()
+    # The database probe can yield while another call acquires the browser.
+    if _browser_lease is not observed or _calls_in_flight > 0:
+        return False
+    if held:
+        return await _close_unless_a_call_arrived()
 
     config = get_config().browser
     # The lease this browser holds, not one the registry resolves now. Both

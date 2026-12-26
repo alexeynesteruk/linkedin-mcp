@@ -12,8 +12,12 @@ import anyio
 import anyio.lowlevel
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from linkedin_mcp_server.account_safety import guarded, stop_on_warning
 from linkedin_mcp_server.core.browser_loss import raise_if_browser_lost
-from linkedin_mcp_server.core.destination import raise_if_off_linkedin
+from linkedin_mcp_server.core.destination import (
+    is_linkedin_landing,
+    raise_if_off_linkedin,
+)
 from linkedin_mcp_server.core.exceptions import LinkedInScraperException, RateLimitError
 from linkedin_mcp_server.error_diagnostics import build_issue_diagnostics
 from linkedin_mcp_server.scraping.content import PageContentReader
@@ -31,6 +35,7 @@ from linkedin_mcp_server.scraping.feed_payload import (
 from linkedin_mcp_server.scraping.link_metadata import build_references
 from linkedin_mcp_server.scraping.list_scroll import scroll_list_collecting
 from linkedin_mcp_server.scraping.navigation import PageNavigator
+from linkedin_mcp_server.scraping.post_cards import PostKeys, rendered_posts
 from linkedin_mcp_server.scraping.session import ScrapingSession
 from linkedin_mcp_server.scraping.text import (
     filter_linkedin_noise_lines,
@@ -76,6 +81,7 @@ class FeedScraper:
             raw = snapshot["text"]
             text = truncate_linkedin_noise(raw)
             if raw.strip() and not text:
+                stop_on_warning()
                 raise RateLimitError("Notifications contained only page chrome.")
             return {**snapshot, "text": text}
 
@@ -213,19 +219,24 @@ class FeedScraper:
         captured_urls: list[str] = []
         seen_urls: set[str] = set()
         pending_reads: list[asyncio.Task[None]] = []
+        keys = PostKeys()
 
         def _handle_response(resp: Any) -> None:
-            if not is_feed_payload_response(resp.url):
+            if not is_linkedin_landing(resp.url) or not is_feed_payload_response(
+                resp.url
+            ):
                 return
 
             async def _read() -> None:
                 try:
                     body = await resp.body()
                 except Exception:
+                    keys.invalidate()
                     return
                 if not body:
                     return
                 text = body.decode("utf-8", errors="replace")
+                keys.add(text)
                 for match in POST_SLUG_URL_RE.finditer(text):
                     post_url = f"https://www.linkedin.com/posts/{match.group('slug')}"
                     if post_url not in seen_urls:
@@ -237,7 +248,7 @@ class FeedScraper:
         page.on("response", _handle_response)
         try:
             return await self._extract_feed_body(
-                url, num_posts, captured_urls, pending_reads, max_scrolls
+                url, num_posts, captured_urls, pending_reads, max_scrolls, keys
             )
         finally:
             try:
@@ -262,6 +273,7 @@ class FeedScraper:
         captured_urls: list[str],
         pending_reads: list[asyncio.Task[None]],
         max_scrolls: int | None = None,
+        keys: PostKeys | None = None,
     ) -> ExtractedSection:
         page = self._session.page
         await self._navigator._navigate_to_page(url)
@@ -370,7 +382,13 @@ class FeedScraper:
         if remaining > 0:
             await self._session.delay(min(0.2, remaining))
 
-        raw_result = await self._content._extract_root_content(["main"])
+        if guarded():
+            await self._session.check_rate_limit()
+        raw_result = await self._content._extract_root_content(
+            ["main"], post_cards=True
+        )
+        if keys is not None and any(not task.done() for task in pending_reads):
+            keys.invalidate()
         raw = raw_result["text"]
 
         if not raw:
@@ -380,6 +398,7 @@ class FeedScraper:
             logger.warning(
                 "Page %s returned only LinkedIn chrome (likely rate-limited)", url
             )
+            stop_on_warning()
             return ExtractedSection(text=RATE_LIMITED_SECTION_TEXT, references=[])
         cleaned = filter_linkedin_noise_lines(truncated)
         refs = build_feed_references(raw_result["references"], captured_urls)
@@ -392,4 +411,5 @@ class FeedScraper:
             text=cleaned,
             references=refs,
             error=error,
+            posts=rendered_posts(raw_result, cleaned, keys or PostKeys(), num_posts),
         )

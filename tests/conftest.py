@@ -153,6 +153,11 @@ def isolate_profile_dir(ignore_the_developers_environment, tmp_path, monkeypatch
     real profile at ``~/.linkedin-mcp/profile`` — including anything that spawns
     a subprocess, which the in-process patches below do not reach.
     """
+    monkeypatch.delenv("LINKEDIN_SAFETY_DATABASE_URL", raising=False)
+    monkeypatch.delenv("LINKEDIN_CDP_URL", raising=False)
+    monkeypatch.setenv("LINKEDIN_SAFETY_BACKEND", "sqlite")
+    monkeypatch.setenv("LINKEDIN_SAFETY_DIR", str(tmp_path / "safety"))
+    monkeypatch.setenv("LINKEDIN_ACCESS_MODE", "limited")
     fake_profile = tmp_path / "profile"
     monkeypatch.setenv("USER_DATA_DIR", str(fake_profile))
 

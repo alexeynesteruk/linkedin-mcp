@@ -120,7 +120,7 @@ def register_network_tools(
         try:
             linkedin_username = normalize_person_identifier(linkedin_username)
             extractor = await get_ready_extractor(ctx, tool_name="withdraw_invitation")
-            logger.info("Withdrawing invitation to %s", linkedin_username)
+            logger.info("Withdrawing invitation")
 
             await ctx.report_progress(
                 progress=0, total=100, message="Starting LinkedIn withdrawal flow"

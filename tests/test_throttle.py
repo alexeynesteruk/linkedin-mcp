@@ -360,7 +360,15 @@ class TestTheRecordBelongsToOneCall:
             SequentialToolExecutionMiddleware,
         )
 
+        from linkedin_mcp_server import account_safety
+
+        # The refusal now also holds the account. Advance past the hold
+        # and acknowledge it, without clearing the diagnostic under test.
+        clock = SimpleNamespace(time=lambda: 1000)
+        monkeypatch.setattr(account_safety, "time", clock)
         record(response(429, "https://www.linkedin.com/voyager/api/messaging/x"))
+        clock.time = lambda: 90000
+        account_safety.acknowledge()
 
         lease = MagicMock()
         lease.try_acquire.return_value = True

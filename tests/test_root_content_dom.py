@@ -225,3 +225,31 @@ class TestHeadingAttributionAgainstRealDom:
         result = await read(dom_page, sibling_document(3), ["main"])
 
         assert [reference["heading"] for reference in result["references"]] == [""]
+
+
+async def test_visible_cards_keep_their_own_identity_and_exclude_drafts(dom_page):
+    await dom_page.set_content("""
+    <main>
+    <article data-urn="urn:li:activity:123456789012">
+      Alpha <a href="/feed/update/urn:li:share:100000000000/">link in body</a>
+    </article>
+    <article><header><a href="https://www.linkedin.com/feed/update/urn:li:share:123456789013/"><time>2d</time></a></header>Beta</article>
+    <article data-id="urn:li:activity:123456789014"><article>Nested post</article></article>
+    <article data-id="urn:li:activity:123456789015"><div contenteditable="true">Draft</div></article>
+    <article hidden>Invisible</article>
+    <div role="listitem" componentkey="update-card-focusexample-post-card-000000000001FeedType_HOME">Gamma</div>
+    </main>
+    """)
+    reader = PageContentReader(ScrapingSession(dom_page))
+    assert "cards" not in await reader._extract_root_content(["main"])
+    raw = await reader._extract_root_content(["main"], post_cards=True)
+    first, second, last = raw["cards"]
+    assert first["ids"] == ["urn:li:activity:123456789012"]
+    assert second["ids"] == [
+        "https://www.linkedin.com/feed/update/urn:li:share:123456789013/"
+    ]
+    assert last == {
+        "excerpt": "Gamma",
+        "ids": [],
+        "keys": ["example-post-card-000000000001"],
+    }

@@ -28,6 +28,8 @@ COPY --from=builder /app/.venv /app/.venv
 
 ENV PATH="/app/.venv/bin:$PATH" \
     HOME=/data \
+    LINKEDIN_ACCESS_MODE=paused \
+    LINKEDIN_SAFETY_BACKEND=mysql \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     LINKEDIN_TRACE_MODE=off \

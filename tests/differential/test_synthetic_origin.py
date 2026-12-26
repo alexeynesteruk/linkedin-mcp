@@ -36,11 +36,11 @@ import ipaddress
 import os
 import socket
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from cryptography import x509
@@ -131,10 +131,8 @@ def _not_loopback(host: str) -> list[str]:
 
 
 class _CanaryHandler(BaseHTTPRequestHandler):
-    server: _Canary
-
     def do_GET(self) -> None:
-        self.server.hosts.append(self.headers.get("Host", ""))
+        cast(_Canary, self.server).hosts.append(self.headers.get("Host", ""))
         # 200 rather than 204, which aborts the navigation that asked for it.
         self.send_response(200)
         self.send_header("Content-Length", "0")
@@ -156,7 +154,7 @@ class _Canary(ThreadingHTTPServer):
 
 
 @contextmanager
-def _canary() -> Iterator[_Canary]:
+def _canary() -> Generator[_Canary]:
     server = _Canary()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

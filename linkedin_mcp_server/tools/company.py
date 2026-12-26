@@ -124,6 +124,10 @@ def register_company_tools(
         """
         Get recent posts from a company's LinkedIn feed.
 
+        The optional posts list pairs visible excerpts with their permalinks.
+        Unresolved cards have a null permalink. Never match page-wide links by
+        position or automatically open a result.
+
         Args:
             company_name: LinkedIn company name (e.g., "docker", "anthropic", "microsoft"). A full company URL is accepted too and is reduced to the slug.
             ctx: FastMCP context for progress reporting
@@ -132,7 +136,6 @@ def register_company_tools(
 
         Returns:
             Dict with url, sections (name -> raw text), and optional references.
-            The LLM should parse the raw text to extract individual posts.
         """
         try:
             company_name = normalize_company_identifier(company_name)
@@ -168,6 +171,8 @@ def register_company_tools(
                 "url": url,
                 "sections": sections,
             }
+            if sections and extracted.posts:
+                result["posts"] = extracted.posts
             if references:
                 result["references"] = references
             if section_errors:
@@ -238,23 +243,7 @@ def register_company_tools(
         max_scrolls: Annotated[int, Field(ge=1, le=20)] | None = None,
     ) -> dict[str, Any]:
         """
-        List employees at a company from the LinkedIn /people/ page, including
-        the demographics aggregate that this view exposes: where employees
-        live, where they studied, and a function breakdown (Engineering, Sales,
-        Operations, etc.). The demographics are unique to this tool.
-
-        For filtered search by network degree (1st/2nd/3rd) or location, prefer
-        search_people with current_company set to the company URN id. That path
-        also returns more result pages than the /people/ tab.
-
-        The optional keywords filter narrows results by name, title, or skill.
-
-        company_name must be the exact LinkedIn URL slug (the path segment after
-        /company/), not the display name. LinkedIn assigns unique slugs and the
-        display name often does not match. For example, the AI lab Anthropic
-        lives at /company/anthropicresearch/, not /company/anthropic/. If you
-        are unsure of the slug, call search_companies first and pick the slug
-        from the returned references.
+        Disabled by account policy. Do not call or attempt alternative member discovery.
 
         Args:
             company_name: LinkedIn company URL slug (e.g., "docker", "anthropicresearch", "microsoft"). A full company URL is accepted too and is reduced to the slug.

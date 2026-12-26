@@ -237,8 +237,8 @@ class TestTheWindowlessLaunchEndToEnd:
     alone. This one runs the launch through and reads what came out.
     """
 
+    @staticmethod
     def _fake_playwright(
-        self,
         recorder: dict,
         *,
         refuse_headed: bool = False,
@@ -322,9 +322,13 @@ class TestTheWindowlessLaunchEndToEnd:
 
         return start, pages
 
-    async def test_the_hidden_page_becomes_the_working_page(self, tmp_path):
+    async def test_the_hidden_page_becomes_the_working_page(
+        self, tmp_path, monkeypatch
+    ):
         from linkedin_mcp_server.hidden_target import ATTACH_TO_OTHER
 
+        monkeypatch.setenv("LINKEDIN_SAFETY_DATABASE_URL", "private-dsn")
+        monkeypatch.setenv("LINKEDIN_HTTP_TOKEN", "private-token")
         recorder: dict = {}
         start, pages = self._fake_playwright(recorder)
         manager = BrowserManager(user_data_dir=tmp_path / "p", headless=True)
@@ -346,6 +350,8 @@ class TestTheWindowlessLaunchEndToEnd:
         assert recorder["options"]["env"][_BROWSER_PROCESS_MARKER] == (
             manager._process_marker
         )
+        assert "LINKEDIN_SAFETY_DATABASE_URL" not in recorder["options"]["env"]
+        assert "LINKEDIN_HTTP_TOKEN" not in recorder["options"]["env"]
         # The driver saw the flag; setting it afterwards would be too late.
         assert recorder["flags_at_driver_start"] == ["1"]
         # And it did not leak past the launch.
@@ -545,7 +551,7 @@ class TestTheHeadlessFallbackWaitsForTheFirstLaunchToGo:
     from an ordinary headed refusal on a Mac with no window server.
     """
 
-    _fake_playwright = TestTheWindowlessLaunchEndToEnd._fake_playwright
+    _fake_playwright = staticmethod(TestTheWindowlessLaunchEndToEnd._fake_playwright)
 
     @staticmethod
     def _drain(recorder: dict, monkeypatch, *, proves: bool) -> None:

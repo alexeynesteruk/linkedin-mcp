@@ -13,6 +13,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 
+from linkedin_mcp_server.account_safety import AccessBlocked, browser_access
 from linkedin_mcp_server.config import get_config
 from linkedin_mcp_server.daemon_liveness import (
     UNKNOWN_OUTCOME_STATUS,
@@ -82,9 +83,8 @@ def _lost_browser_message(
     return f"{lead} Retry the call; the next one starts a fresh browser."
 
 
-#: Tools that never touch the browser and so skip both serialization layers.
-#: ``tools/meta.py`` registers the health and ping names. ``get_session_status``
-#: reads the same local state and must answer while a scrape holds the browser.
+#: These probes never touch the browser. Health can query the shared
+#: safety ledger while another client holds the browser lease.
 LOCK_FREE_TOOL_NAMES: frozenset[str] = frozenset(
     {"linkedin_health", "linkedin_ping", *SESSION_STATUS_TOOL_NAMES}
 )
@@ -130,9 +130,8 @@ class SequentialToolExecutionMiddleware(Middleware):
     ) -> ToolResult:
         tool_name = context.message.name
         if tool_name in LOCK_FREE_TOOL_NAMES:
-            # Meta tools read local state only. Queueing them behind a scrape,
-            # or behind another process's lease, would make a health probe
-            # report "busy" exactly when it is needed.
+            # Waiting for the browser would make a health probe report
+            # "busy" exactly when it is needed.
             return await call_next(context)
         wait_started = time.perf_counter()
         logger.debug("Waiting for scraper lock for tool '%s'", tool_name)
@@ -215,8 +214,14 @@ class SequentialToolExecutionMiddleware(Middleware):
             from linkedin_mcp_server.core.throttle import browser_call_record
 
             try:
-                with browser_call_record():
-                    result = await call_next(context)
+                arguments = getattr(context.message, "arguments", None)
+                async with browser_access(
+                    tool_name, arguments if isinstance(arguments, dict) else {}
+                ):
+                    with browser_call_record():
+                        result = await call_next(context)
+            except AccessBlocked as exc:
+                raise ToolError(str(exc)) from None
             except Exception as exc:
                 # A browser that died under this call would fail every call after
                 # it, so it is closed here, before the lease is released. Never

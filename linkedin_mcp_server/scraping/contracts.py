@@ -14,6 +14,7 @@ from linkedin_mcp_server.scraping.identifiers import (
     reply_thread_url,
 )
 from linkedin_mcp_server.scraping.link_metadata import Reference
+from linkedin_mcp_server.scraping.post_cards import PostCard
 
 # Returned as section text when a page comes back with its content gone and
 # only LinkedIn's own navigation and footer left.
@@ -253,6 +254,7 @@ class ExtractedSection:
     text: str
     references: list[Reference]
     error: dict[str, Any] | None = None
+    posts: list[PostCard] | None = None
 
 
 class FilterValidationError(ValueError):

@@ -1,20 +1,8 @@
 """What LinkedIn answered with, kept for the length of one tool call.
 
-A call that fails on something `raise_tool_error` does not classify reaches the
-client as "Error calling tool", because the server masks unclassified errors.
-When LinkedIn refused some of the requests the page made during that call, the
-failure is most likely throttling, but nothing read a response status, so the
-client was told nothing and the failure read as a parser bug.
-
-So every response's status is recorded by a listener installed on the page at
-browser start, and cleared as each tool call starts. The record is evidence
-only: it raises nothing and retries nothing, and a call that succeeds is
-untouched by it. `raise_tool_error` appends it to a failure that happened
-anyway. Classifying a refused navigation as a rate limit is a separate
-question, and is left to the navigation code.
-
-Only the status, the URL and a numeric ``Retry-After`` are read. No body is
-read and nothing is sent.
+Diagnostics belong to one call. A separate persistent account hold applies
+to every LinkedIn refusal, including responses received between calls. The
+listener reads only the status, URL and Retry-After, never response bodies.
 
 Global rather than per-page, like the browser it observes: one process drives
 one shared page, and `raise_tool_error` is reached through call paths that
@@ -35,6 +23,8 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 from weakref import WeakKeyDictionary, WeakSet
+
+from linkedin_mcp_server.account_safety import report_refusal
 
 from .destination import is_linkedin_landing
 
@@ -209,9 +199,13 @@ def _record(response: Any) -> None:
         url = str(response.url)
         # Another host's 429 is no word from LinkedIn: a proxy or captive
         # portal answering for it would be misreported as LinkedIn's wait.
-        if not is_linkedin_landing(url) or _sent_before_this_call(response):
+        if not is_linkedin_landing(url):
             return
-        hit = ThrottleHit(status=status, url=url, retry_after=_retry_after(response))
+        wait = _retry_after(response)
+        report_refusal(wait or 0)
+        if _sent_before_this_call(response):
+            return
+        hit = ThrottleHit(status=status, url=url, retry_after=wait)
     except Exception:
         logger.debug("Could not read a response status", exc_info=True)
         return

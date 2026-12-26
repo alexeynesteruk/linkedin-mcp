@@ -901,7 +901,8 @@ class TestPersonTool:
             tool_timeout=DEFAULT_TOOL_TIMEOUT_SECONDS,
         )
 
-    async def test_search_people_forwards_geo_urn_and_pages(self, monkeypatch):
+    async def test_search_people_forwards_geo_urn_and_limits_pages(self, monkeypatch):
+        from fastmcp.exceptions import ValidationError
         import linkedin_mcp_server.tools.person as person_module
         from linkedin_mcp_server.tools.person import register_person_tools
 
@@ -918,10 +919,16 @@ class TestPersonTool:
         mcp = FastMCP("test")
         register_person_tools(mcp)
 
+        with pytest.raises(ValidationError, match="max_pages"):
+            await mcp.call_tool(
+                "search_people", {"keywords": "engineer", "max_pages": 2}
+            )
+        mock_extractor.search_people.assert_not_awaited()
+
         # A bare string, as a client that cannot send arrays would.
         await mcp.call_tool(
             "search_people",
-            {"keywords": "engineer", "geo_urn": "103644278", "max_pages": 2},
+            {"keywords": "engineer", "geo_urn": "103644278", "max_pages": 1},
         )
 
         mock_extractor.search_people.assert_awaited_once_with(
@@ -931,7 +938,7 @@ class TestPersonTool:
             current_company=None,
             geo_urn=["103644278"],
             connection_of=None,
-            max_pages=2,
+            max_pages=1,
             tool_timeout=DEFAULT_TOOL_TIMEOUT_SECONDS,
         )
 
@@ -1500,6 +1507,55 @@ class TestCompanyTools:
         result = await tool_fn("testcorp", mock_context)
         assert result["sections"] == {}
         assert "references" not in result
+
+
+@pytest.mark.parametrize(
+    ("name", "section", "kwargs"),
+    [
+        ("get_feed", "feed", {}),
+        ("get_company_posts", "posts", {"company_name": "testcorp"}),
+    ],
+)
+@pytest.mark.parametrize("text", ["First\nSecond", "", RATE_LIMITED_SECTION_TEXT])
+async def test_post_cards_require_readable_sections(
+    name, section, kwargs, text, mock_context, serve_extractor
+):
+    from linkedin_mcp_server.tools.company import register_company_tools
+    from linkedin_mcp_server.tools.feed import register_feed_tools
+
+    mcp = FastMCP("test")
+    register_feed_tools(mcp)
+    register_company_tools(mcp)
+    extracted = ExtractedSection(
+        text=text,
+        references=[],
+        posts=[
+            {
+                "excerpt": "First",
+                "permalink": "/feed/update/urn:li:activity:123456789012/",
+                "identity_status": "verified",
+            },
+            {"excerpt": "Second", "permalink": None, "identity_status": "unresolved"},
+        ],
+    )
+    extractor = _make_mock_extractor({})
+    extractor.extract_feed.return_value = extracted
+    extractor.extract_page.return_value = extracted
+    serve_extractor(extractor)
+
+    tool = await get_tool_fn(mcp, name)
+    result = await tool(ctx=mock_context, **kwargs)
+    if text == "First\nSecond":
+        assert result["sections"] == {section: text}
+        assert [
+            (post["excerpt"], post["permalink"], post["identity_status"])
+            for post in result["posts"]
+        ] == [
+            ("First", "/feed/update/urn:li:activity:123456789012/", "verified"),
+            ("Second", None, "unresolved"),
+        ]
+    else:
+        assert "posts" not in result
 
 
 class TestJobTools:

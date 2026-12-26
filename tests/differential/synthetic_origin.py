@@ -46,7 +46,7 @@ import time
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 from cryptography import x509
@@ -292,10 +292,8 @@ class OriginRequest:
 
 
 class _OriginHandler(BaseHTTPRequestHandler):
-    server: SyntheticOrigin
-
     def do_GET(self) -> None:
-        origin = self.server
+        origin = cast(SyntheticOrigin, self.server)
         origin.record(
             OriginRequest(
                 server_name=getattr(self.connection, "_synthetic_server_name", None),
@@ -417,7 +415,6 @@ _RELAY_IDLE_SECONDS = 30
 
 
 class _ProxyHandler(BaseHTTPRequestHandler):
-    server: EgressProxy
     protocol_version = "HTTP/1.1"
     # Unbuffered, so reading the CONNECT head cannot swallow the first bytes of
     # the tunnel into a buffer the relay below never sees.
@@ -429,16 +426,16 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             port: int | None = int(port_text)
         except ValueError:
             port = None
-        upstream_port = self.server.route_for(host, port)
+        upstream_port = cast(EgressProxy, self.server).route_for(host, port)
         if upstream_port is None:
-            self.server.record(
+            cast(EgressProxy, self.server).record(
                 ProxyDecision("CONNECT", self.path, host.lower(), port, False)
             )
             self._refuse()
             return
         # The one outbound connection the proxy makes, always to loopback.
         upstream = socket.create_connection(("127.0.0.1", upstream_port), timeout=10)
-        self.server.record(
+        cast(EgressProxy, self.server).record(
             ProxyDecision("CONNECT", self.path, host.lower(), port, True)
         )
         try:
@@ -469,7 +466,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
     def _refuse_plain(self) -> None:
         target = urlsplit(self.path)
-        self.server.record(
+        cast(EgressProxy, self.server).record(
             ProxyDecision(
                 self.command,
                 self.path,

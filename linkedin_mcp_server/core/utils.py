@@ -12,6 +12,8 @@ from patchright.async_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
 
+from linkedin_mcp_server.account_safety import guarded, stop_on_warning
+
 from .auth import raise_if_auth_route
 from .destination import linkedin_element
 from .exceptions import OffLinkedInLandingError, RateLimitError
@@ -224,6 +226,37 @@ async def _release(holder: JSHandle) -> None:
     await anyio.lowlevel.checkpoint()
 
 
+# Text-only fallback for short English notices. Other locales still have
+# HTTP refusals, challenge URLs and the operator hold.
+_WARNING_TEXT = {
+    "en": (
+        "commercial use limit",
+        "unusually high number of profiles",
+        "viewed a large number of profiles",
+        "viewed a high number of profiles",
+        "unusually large number of profiles",
+        "accessed a large amount of member data",
+        "scraping data",
+        "automated requests",
+        "prove you're human",
+        "verify you're human",
+        "unusually high volume of activity",
+        "automated activity",
+        "automated tools",
+        "temporarily restricted",
+        "reached your monthly search limit",
+        "too many requests",
+    ),
+}
+
+
+def _warning_text(text: str) -> bool:
+    normalized = " ".join(text.casefold().split())
+    return len(normalized) < 2000 and any(
+        phrase in normalized for phrases in _WARNING_TEXT.values() for phrase in phrases
+    )
+
+
 async def detect_rate_limit(page: Page) -> None:
     """Detect if LinkedIn has rate-limited or security-challenged the session.
 
@@ -248,6 +281,15 @@ async def detect_rate_limit(page: Page) -> None:
     """
     raise_if_auth_route(page.url)
 
+    # A restriction notice may overlay an otherwise normal page. Avoid
+    # scanning member bios, posts and messages as if they were notices.
+    if guarded():
+        notices = await page.locator(
+            '[role="alert"], [role="alertdialog"], [role="dialog"], dialog[open]'
+        ).all_inner_texts()
+        if any(_warning_text(text) for text in notices):
+            stop_on_warning()
+
     # Check for rate limit messages — only on error-shaped pages.
     # Real rate-limit pages have no <main> element and short body text.
     # Normal LinkedIn pages (profiles, jobs) have <main> and long content
@@ -260,7 +302,7 @@ async def detect_rate_limit(page: Page) -> None:
         body_text = await page.locator("body").inner_text(timeout=1000)
         if body_text and len(body_text) < 2000:
             body_lower = body_text.lower()
-            if any(
+            if _warning_text(body_lower) or any(
                 phrase in body_lower
                 for phrase in [
                     "too many requests",
@@ -269,6 +311,7 @@ async def detect_rate_limit(page: Page) -> None:
                     "try again later",
                 ]
             ):
+                stop_on_warning()
                 raise RateLimitError(
                     "Rate limit message detected on page.",
                     suggested_wait_time=30,
@@ -471,6 +514,8 @@ async def handle_modal_close(page: Page) -> bool:
         ).first
 
         if await close_button.is_visible(timeout=1000):
+            if guarded():
+                await detect_rate_limit(page)
             async with linkedin_element(close_button, timeout=1000) as button:
                 await button.click()
             await asyncio.sleep(0.5)
@@ -478,7 +523,7 @@ async def handle_modal_close(page: Page) -> bool:
             return True
     except PlaywrightTimeoutError:
         pass
-    except OffLinkedInLandingError:
+    except (OffLinkedInLandingError, RateLimitError):
         raise
     except Exception as e:
         logger.debug("Error closing modal: %s", e)

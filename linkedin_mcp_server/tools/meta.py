@@ -7,6 +7,7 @@ answers while another client holds the browser instead of queueing behind it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.tools.base import Tool
 
+from linkedin_mcp_server import account_safety
 from linkedin_mcp_server import __version__
 from linkedin_mcp_server.authentication import get_authentication_source
 from linkedin_mcp_server.bootstrap import (
@@ -135,6 +137,7 @@ def build_health_payload() -> dict[str, Any]:
             "browser_ready": browser_ready,
             "auth_ready": auth_ready,
         },
+        "account_safety": account_safety.status(),
         "session": session_info,
         "storage": _build_storage_paths(profile_dir),
         "timeouts_seconds": {
@@ -243,7 +246,7 @@ def register_meta_tools(mcp: FastMCP) -> None:
         Never opens the browser and never waits for the scraper lock, so it
         answers while another tool call or another MCP client is scraping.
         """
-        return build_health_payload()
+        return await asyncio.to_thread(build_health_payload)
 
     @mcp.tool(
         name="linkedin_ping",

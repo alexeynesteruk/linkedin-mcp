@@ -27,6 +27,7 @@ import anyio
 from patchright.async_api import Locator
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from linkedin_mcp_server.account_safety import stop_on_warning
 from linkedin_mcp_server.config import get_config
 from linkedin_mcp_server.config.schema import configured_cdp_url
 from linkedin_mcp_server.core.browser_loss import raise_if_browser_lost
@@ -2706,6 +2707,7 @@ class JobPageReader:
             )
             if result.text != RATE_LIMITED_SECTION_TEXT:
                 return self._captured(result, charge.seconds)
+            stop_on_warning()
 
             if page_deadline is not None:
                 left = page_deadline - time.monotonic()
@@ -2927,6 +2929,7 @@ class JobPageReader:
                 result = await self._extract_saved_jobs_page_once(url, section_name)
                 if result.text != RATE_LIMITED_SECTION_TEXT:
                     return self._captured(result)
+                stop_on_warning()
 
                 logger.info(
                     "Retrying saved jobs page %s after %.0fs backoff",

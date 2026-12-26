@@ -757,7 +757,7 @@
                 }
               ],
               "default": null,
-              "description": "Maximum pagination attempts per section to load more content.\nOn detail sections (experience, certifications, skills, etc.) this\nis the max number of \"Show more\" button clicks. On activity/posts/comments\nit is the max scroll-to-bottom iterations. Applies to all sections\nin this call. Default (None) uses 5 for detail sections and 10 for\nposts. Increase when a profile has many items in a section\n(e.g., 30+ certifications, max_scrolls=20). To avoid slowing down\nother sections, request heavy sections in a separate call.\nsection_errors.main_profile.error_type \"page_incomplete\" means the\nmain page was still loading when the read stopped; the text was\nkept and calling again may return more."
+              "description": "Retained for compatibility. The server never scrolls this profile."
             },
             "sections": {
               "anyOf": [
@@ -769,7 +769,7 @@
                 }
               ],
               "default": null,
-              "description": "Comma-separated list of extra sections to scrape.\nThe main profile page is always included.\nAvailable sections: experience, education, interests, honors, volunteering, languages, certifications, skills, projects, contact_info, posts, comments\nExamples: \"experience,education\", \"contact_info\", \"skills,projects\", \"honors,languages\", \"posts\", \"comments\"\nDefault (None) scrapes only the main profile page."
+              "description": "Omit this field. Only main_profile is available for another person."
             }
           },
           "required": [
@@ -1172,7 +1172,7 @@
                 }
               ],
               "default": null,
-              "description": "Optional profile id (e.g. \"ACoAAB...\") limiting\nresults to that member's connections. Combine with\nnetwork=[\"F\"] to list the mutual connections you share with\nthem; keywords may be \"\". Take the id from get_person_profile's\n\"profile_urn\"; a vanity name is refused, because LinkedIn\nignores it and returns unfiltered results. LinkedIn also\ndrops the filter, without saying so, when the member is\n3rd-degree or beyond (you share no connections): the result\nis then your unfiltered network, not an empty list."
+              "description": "Network expansion is disabled. Omit this field."
             },
             "current_company": {
               "anyOf": [
@@ -1184,7 +1184,7 @@
                 }
               ],
               "default": null,
-              "description": "Optional current-employer filter. LinkedIn's\ncurrentCompany facet only filters on the numeric company URN id\n(e.g. \"1115\" for SAP); plain company names are accepted by the\nURL but ignored by LinkedIn and return the unfiltered result\nset. Look up a company's URN via get_company_profile -- it is\nexposed under references[\"about\"]. For company-wide employee\ndemographics (location/education/function breakdown) plus a\nslug-based lookup, use get_company_employees instead."
+              "description": "Optional numeric company ID."
             },
             "geo_urn": {
               "anyOf": [
@@ -1199,10 +1199,10 @@
                 }
               ],
               "default": null,
-              "description": "Optional location facet: numeric LinkedIn geo URN ids,\ne.g. [\"103644278\"] for the United States. This is the filter\nLinkedIn's own Locations facet applies. Find an id by applying\nthat filter on linkedin.com and copying geoUrn from the URL. A\nsingle id or a comma-separated string is also accepted."
+              "description": "Optional numeric location identifiers."
             },
             "keywords": {
-              "description": "Search keywords (e.g., \"software engineer\", \"recruiter at Google\")",
+              "description": "A specific, nonblank query requested by the user.",
               "type": "string"
             },
             "location": {
@@ -1215,12 +1215,12 @@
                 }
               ],
               "default": null,
-              "description": "Optional free-text location filter (e.g., \"New York\").\nLinkedIn often ignores it; prefer geo_urn."
+              "description": "Optional free-text filter. Prefer geo_urn for location filtering."
             },
             "max_pages": {
               "default": 1,
-              "description": "Result pages to load, about 10 people each (1-10,\ndefault 1). Stops early once a page adds no new profiles.",
-              "maximum": 10,
+              "description": "Only one page is permitted. The server does not scroll for more results.",
+              "maximum": 1,
               "minimum": 1,
               "type": "integer"
             },

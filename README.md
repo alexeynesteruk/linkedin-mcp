@@ -1,5 +1,9 @@
 # MCP Server for LinkedIn
 
+**This fork starts paused.** Read the [account safety guide](docs/account-safety.md) before connecting a client. If LinkedIn has issued a warning, keep browser tools paused and review the notice manually. Public upstream installations have their own behavior.
+
+Feed, post search and company post results may include `posts` with short excerpts from the rendered page. Use a `permalink` only when `identity_status` is `verified`. An unresolved card has no link. Matching uses the current page and requires no extra navigation.
+
 <!-- mcp-name: io.github.stickerdaniel/linkedin-mcp-server -->
 
 <p align="left">
@@ -55,11 +59,11 @@ Use code <strong>FOUNDING20</strong> for 20% off your first year <a href="https:
 
 | Tool | Description |
 |------|-------------|
-| `get_person_profile` | Read profile sections such as experience, education, skills, projects, volunteering and posts. |
+| `get_person_profile` | Read the main page of one specifically requested member without scrolling or extra sections. |
 | `get_my_profile` | Read your own profile using the same selectable sections. If LinkedIn leaves the profile name unresolved, extra sections report errors. |
 | `get_my_analytics` | Read your own analytics dashboards: content, audience, top posts, profile views and search appearances, with an optional time range. |
 | `connect_with_person` | Send or accept a connection request. Omit the note or pass `""` to proceed without one. The tool rejects whitespace-only notes and disallowed control characters before opening the profile. A note the invite dialog cannot hold whole (200 characters without Premium, 300 with) returns `note_too_long` with the limit, and a profile that only accepts an invitation with a note returns `note_required`; nothing is sent in either case. |
-| `get_sidebar_profiles` | Find recommended profile links in a person's sidebar. |
+| `get_sidebar_profiles` | Disabled by account policy. |
 | `get_pending_invitations` | List pending received or sent connection invitations, with full invitation notes. |
 | `withdraw_invitation` | Withdraw a sent connection request, only after a fresh read shows it pending. |
 | `get_inbox` | List recent messaging conversations from your LinkedIn inbox, optionally filtered (`inbox_filter`: unread, jobs, connections, inmail, starred). Load more is clicked until `limit` rows or the list ends; `section_errors.inbox` reports an incomplete list. `time_zone` names the zone of the bare times in the text. |
@@ -71,7 +75,7 @@ Use code <strong>FOUNDING20</strong> for 20% off your first year <a href="https:
 | `get_company_profile` | Read posts and jobs; about references can include a `company_urn` for the `currentCompany` search facet. |
 | `get_company_posts` | Read recent posts published on a company's LinkedIn page. `max_scrolls` (1-50) bounds how far the posts list is scrolled. |
 | `search_companies` | Find LinkedIn company profiles matching a keyword search. |
-| `get_company_employees` | List company employees, optionally filtered by keyword. `max_scrolls` (1-20, default 5) bounds people-list pager clicks; `section_errors.employees` reports an incomplete list. |
+| `get_company_employees` | Disabled by account policy. |
 | `search_jobs` | Find jobs by keyword and location. A numeric LinkedIn location ID is sent as `geoId`. `start` continues from a previous `pagination.next_offset`. `dismiss_ids` dismisses listed jobs from later searches. Optional `output_path`/`output_mode` save the result under `~/.linkedin-mcp/exports`. |
 | `get_saved_jobs` | List jobs on one job-tracker tab (`stage`: saved, in_progress, applied, archived). Optional `output_path`/`output_mode` save the result under `~/.linkedin-mcp/exports`. |
 | `get_job_apply_url` | Read how a posting takes applications, and the employer's link for an external posting. |
@@ -81,7 +85,7 @@ Use code <strong>FOUNDING20</strong> for 20% off your first year <a href="https:
 | `unsave_job` | Remove a job from saved jobs. |
 | `archive_job` | Move a tracked job to the archived tab. |
 | `dismiss_job` | Dismiss a job from later searches. LinkedIn offers no undo. |
-| `search_people` | Search by keyword, location, connection degree or company; `geo_urn` applies LinkedIn's Locations facet, `connection_of` limits results to one member's connections, and `max_pages` walks up to 10 result pages. |
+| `search_people` | Targeted mode only. One page, up to three profile paths and no automatic follow-up visits. |
 | `get_job_details` | Read a job by ID, posting URL, or a LinkedIn search or collection link with one selected job (`currentJobId`). Optional `output_path`/`output_mode` save the result under `~/.linkedin-mcp/exports`. |
 | `get_feed` | Read recent home-feed posts, with links in `references`. `max_scrolls` (1-12) bounds how far the feed is scrolled. Check `section_errors.feed` for partial results. |
 | `get_notifications` | Read recent notifications and links. `max_scrolls` ranges from 1 to 12 and defaults to 4. Opening the list may clear the unread badge. |

@@ -45,6 +45,10 @@ def register_feed_tools(
         """
         Get posts from the authenticated user's LinkedIn feed.
 
+        The optional posts list pairs visible excerpts with their permalinks.
+        Unresolved cards have a null permalink. Never match page-wide links by
+        position or automatically open a result.
+
         Args:
             ctx: FastMCP context for progress reporting
             num_posts: Number of posts to fetch (1-50, default 10).
@@ -65,9 +69,6 @@ def register_feed_tools(
             - section_errors: present when the feed is rate-limited, extraction
               fails or the scroll time budget expires before the target.
 
-            Truncated posts are not auto-expanded; full text for any post
-            is reachable via its permalink in references["feed"]. The LLM
-            should parse sections["feed"] for post bodies.
         """
         try:
             extractor = await get_ready_extractor(ctx, tool_name="get_feed")
@@ -99,6 +100,8 @@ def register_feed_tools(
             await ctx.report_progress(progress=100, total=100, message="Complete")
 
             result: dict[str, Any] = {"url": url, "sections": sections}
+            if sections and extracted.posts:
+                result["posts"] = extracted.posts
             if references:
                 result["references"] = references
             if section_errors:

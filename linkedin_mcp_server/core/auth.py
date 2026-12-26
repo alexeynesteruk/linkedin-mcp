@@ -11,6 +11,8 @@ from patchright.async_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
 
+from linkedin_mcp_server.account_safety import stop_on_warning
+
 from .destination import is_linkedin_landing, linkedin_element
 from .exceptions import (
     AccountRestrictedError,
@@ -502,7 +504,14 @@ def raise_if_auth_route(url: str) -> None:
 
 
 def _raise_if_account_restricted(url: str) -> None:
+    if not is_linkedin_landing(url):
+        return
+    path = urlparse(url).path
+    for route in ("/checkpoint", "/challenge", "/uas/consumer-email-challenge"):
+        if path == route or path.startswith(route + "/"):
+            stop_on_warning()
     if _is_account_restricted_url(url):
+        stop_on_warning()
         logger.warning("LinkedIn account restriction page: %s", url)
         raise AccountRestrictedError()
 

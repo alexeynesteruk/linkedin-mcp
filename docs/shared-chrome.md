@@ -21,6 +21,8 @@ signed-in browser.
 
 ## Confirm browser access
 
+Stop here during any active warning or [account hold](account-safety.md). Never use an account call to test whether a restriction has cleared.
+
 Prefer existing traffic. During a fresh attachment, look for these messages
 from the same server process, in order.
 

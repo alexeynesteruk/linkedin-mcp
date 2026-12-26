@@ -39,6 +39,7 @@ a page-owning collaborator.
 | `message_sender` | `MessageSender` | `page-owning` |
 | `navigation` | `PageNavigator`, `WaitUntil` | `page-owning` |
 | `person` | `PAGE_SEPARATOR`, `PersonScraper`, `SEARCH_BUDGET_FRACTION` | `page-owning` |
+| `post_cards` | `CARD_READ_JS`, `PostCard`, `PostKeys`, `rendered_posts()` | `browser-free` |
 | `post_comments` | `PostComments` | `browser-free` |
 | `posts` | `PostSearch` | `page-owning` |
 | `profile_page` | `MessageTarget`, `MessageTargetResolution`, `ProfilePageReader`, `ReadMessageTarget` | `page-owning` |
@@ -50,16 +51,16 @@ a page-owning collaborator.
 
 - `__init__` -> `extractor`, `fields`
 - `analytics` -> `capture`, `contracts`, `fields`, `link_metadata`, `session`
-- `capture` -> `comment_thread`, `content`, `contracts`, `feed_payload`, `link_metadata`, `list_scroll`, `navigation`, `session`, `text`
+- `capture` -> `comment_thread`, `content`, `contracts`, `feed_payload`, `link_metadata`, `list_scroll`, `navigation`, `post_cards`, `session`, `text`
 - `comment_thread` -> `session`
 - `company` -> `capture`, `contracts`, `fields`, `identifiers`, `link_metadata`, `search_urls`, `session`
 - `connection` -> _(none)_
 - `connection_actions` -> `connection`, `identifiers`, `navigation`, `session`
-- `content` -> `session`, `text`
-- `contracts` -> `identifiers`, `link_metadata`
+- `content` -> `post_cards`, `session`, `text`
+- `contracts` -> `identifiers`, `link_metadata`, `post_cards`
 - `conversations` -> `content`, `contracts`, `identifiers`, `link_metadata`, `navigation`, `profile_page`, `session`, `text`
 - `extractor` -> `analytics`, `capture`, `company`, `connection_actions`, `content`, `contracts`, `conversations`, `feed`, `invitations`, `job_pages`, `job_policy`, `jobs`, `message_sender`, `navigation`, `person`, `post_comments`, `posts`, `profile_page`, `session`, `text`
-- `feed` -> `content`, `contracts`, `feed_payload`, `link_metadata`, `list_scroll`, `navigation`, `session`, `text`
+- `feed` -> `content`, `contracts`, `feed_payload`, `link_metadata`, `list_scroll`, `navigation`, `post_cards`, `session`, `text`
 - `feed_payload` -> `link_metadata`
 - `fields` -> `capture`, `contracts`
 - `identifiers` -> _(none)_
@@ -72,6 +73,7 @@ a page-owning collaborator.
 - `message_sender` -> `contracts`, `identifiers`, `navigation`, `session`
 - `navigation` -> `session`
 - `person` -> `capture`, `contracts`, `fields`, `identifiers`, `link_metadata`, `navigation`, `profile_page`, `search_urls`, `session`, `text`
+- `post_cards` -> `identifiers`, `text`
 - `post_comments` -> `capture`, `contracts`, `identifiers`, `link_metadata`
 - `posts` -> `capture`, `contracts`, `link_metadata`, `search_urls`, `session`
 - `profile_page` -> `session`

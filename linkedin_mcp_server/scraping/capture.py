@@ -15,6 +15,7 @@ import anyio
 import anyio.lowlevel
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from linkedin_mcp_server.account_safety import guarded, stop_on_warning
 from linkedin_mcp_server.core.browser_loss import raise_if_browser_lost
 from linkedin_mcp_server.core.exceptions import LinkedInScraperException
 from linkedin_mcp_server.error_diagnostics import build_issue_diagnostics
@@ -40,6 +41,7 @@ from linkedin_mcp_server.scraping.list_scroll import (
     scroll_list_collecting,
 )
 from linkedin_mcp_server.scraping.navigation import PageNavigator
+from linkedin_mcp_server.scraping.post_cards import PostKeys, rendered_posts
 from linkedin_mcp_server.scraping.session import ScrapingSession
 from linkedin_mcp_server.scraping.text import (
     DETAIL_CAPTURE_EN_US,
@@ -168,6 +170,7 @@ class CaptureMode(Flag):
     COMMENT_THREAD = auto()
     SKILLS = auto()
     SETTLE = auto()
+    POST_CARDS = auto()
 
 
 @dataclass(frozen=True)
@@ -182,14 +185,16 @@ def capture_plan_for_url(url: str, max_scrolls: int | None = None) -> CapturePla
     """Translate a generic compatibility URL into its historical capture policy."""
     path = urlparse(url).path
     mode = CaptureMode.STANDARD
-    if "/recent-activity/" in path or (
-        "/company/" in path and path.rstrip("/").endswith("/posts")
-    ):
+    if "/recent-activity/" in path:
         mode |= CaptureMode.ACTIVITY | CaptureMode.POST_PERMALINKS
+    if path.startswith("/company/") and path.rstrip("/").endswith("/posts"):
+        mode |= (
+            CaptureMode.ACTIVITY | CaptureMode.POST_PERMALINKS | CaptureMode.POST_CARDS
+        )
     if "/search/results/" in path:
         mode |= CaptureMode.SEARCH_RESULTS
     if path.startswith("/search/results/content"):
-        mode |= CaptureMode.POST_PERMALINKS
+        mode |= CaptureMode.POST_PERMALINKS | CaptureMode.POST_CARDS
     if "/company/" in path and "/people/" in path:
         mode |= CaptureMode.COMPANY_PEOPLE
     if "/details/" in path:
@@ -300,9 +305,10 @@ class _PermalinkResponseListener:
     _READ_DRAIN_TIMEOUT = 2.0
     _CANCEL_DRAIN_TIMEOUT = 1.0
 
-    def __init__(self, page: Any):
+    def __init__(self, page: Any, *, post_cards: bool = False):
         self._page = page
         self._urls: list[str] = []
+        self.keys = PostKeys() if post_cards else None
         self._seen: set[str] = set()
         self._pending: list[asyncio.Task[None]] = []
         self._armed = False
@@ -338,10 +344,14 @@ class _PermalinkResponseListener:
             try:
                 body = await response.body()
             except Exception:
+                if self.keys is not None:
+                    self.keys.invalidate()
                 return
             if not body:
                 return
             text = body.decode("utf-8", errors="replace")
+            if self.keys is not None:
+                self.keys.add(text)
             for path in permalink_paths_from_payload(text):
                 if path not in self._seen:
                     self._seen.add(path)
@@ -353,6 +363,8 @@ class _PermalinkResponseListener:
         """Await in-flight response reads, then snapshot the captured paths."""
         if self._pending:
             await asyncio.wait(self._pending, timeout=self._READ_DRAIN_TIMEOUT)
+            if self.keys is not None and any(not task.done() for task in self._pending):
+                self.keys.invalidate()
         return list(self._urls)
 
     async def discard_attempt(self) -> None:
@@ -361,6 +373,8 @@ class _PermalinkResponseListener:
         await self.drain()
         self._urls.clear()
         self._seen.clear()
+        if self.keys is not None:
+            self.keys = PostKeys()
 
     async def drain(self) -> None:
         """Bounded teardown for fire-and-forget response listener tasks.
@@ -440,7 +454,9 @@ class SectionCapture:
         # and the retry would otherwise leak the first registration.
         listener: _PermalinkResponseListener | None = None
         if CaptureMode.POST_PERMALINKS in plan.mode:
-            listener = _PermalinkResponseListener(self._session.page)
+            listener = _PermalinkResponseListener(
+                self._session.page, post_cards=CaptureMode.POST_CARDS in plan.mode
+            )
             listener.install()
         tracker: _HydrationTracker | None = None
         if CaptureMode.SETTLE in plan.mode:
@@ -453,6 +469,7 @@ class SectionCapture:
                 )
                 if result.text != RATE_LIMITED_SECTION_TEXT:
                     return result
+                stop_on_warning()
 
                 if CaptureMode.OVERLAY in plan.mode:
                     logger.info(
@@ -503,8 +520,8 @@ class SectionCapture:
                 logger.warning(
                     "Failed to extract %s %s: %s",
                     "overlay" if is_overlay else "page",
-                    url,
-                    e,
+                    section_name,
+                    type(e).__name__,
                 )
                 return ExtractedSection(
                     text="",
@@ -577,7 +594,7 @@ class SectionCapture:
                         hydration.started if hydration is not None else -1,
                     )
                     return True
-        logger.warning("Page %s did not settle within %.0fs", url, _SETTLE_CAP)
+        logger.warning("Page did not settle within %.0fs", _SETTLE_CAP)
         return False
 
     async def _extract_loaded_section(
@@ -776,7 +793,11 @@ class SectionCapture:
             await self._session.scroll_body(pause_time=1.0, max_scrolls=scrolls)
         else:
             scrolls = plan.max_scrolls if plan.max_scrolls is not None else 5
-            await self._session.scroll_body(pause_time=0.5, max_scrolls=scrolls)
+            if scrolls:
+                await self._session.scroll_body(pause_time=0.5, max_scrolls=scrolls)
+
+        if guarded():
+            await self._session.check_rate_limit()
 
         # Checked after the read's own scroll, which can bring back a pager
         # the click loop saw gone.
@@ -785,10 +806,13 @@ class SectionCapture:
                 people_clicks, ended=people_ended
             )
 
+        keys = permalink_capture.keys if permalink_capture is not None else None
         raw_result = (
             collected
             if collected is not None
-            else await self._content._extract_root_content(["main"])
+            else await self._content._extract_root_content(
+                ["main"], post_cards=keys is not None
+            )
         )
         raw = raw_result["text"]
 
@@ -796,9 +820,7 @@ class SectionCapture:
             return ExtractedSection(text="", references=[])
         truncated = truncate_linkedin_noise(raw)
         if not truncated and raw.strip():
-            logger.warning(
-                "Page %s returned only LinkedIn chrome (likely rate-limited)", url
-            )
+            logger.warning("Page returned only LinkedIn chrome (likely rate-limited)")
             return ExtractedSection(text=RATE_LIMITED_SECTION_TEXT, references=[])
         cleaned = filter_linkedin_noise_lines(truncated)
         references = build_references(raw_result["references"], section_name)
@@ -808,17 +830,16 @@ class SectionCapture:
                 references, captured, context=section_name
             )
         list_error = skills_error or pager_error
-        if list_error is not None:
-            return ExtractedSection(
-                text=cleaned, references=references, error=list_error
-            )
-        if not settled:
-            return ExtractedSection(
-                text=cleaned,
-                references=references,
-                error=unsettled_page_section_error(_SETTLE_CAP),
-            )
-        return ExtractedSection(text=cleaned, references=references)
+        if list_error is None and not settled:
+            list_error = unsettled_page_section_error(_SETTLE_CAP)
+        return ExtractedSection(
+            text=cleaned,
+            references=references,
+            error=list_error,
+            posts=rendered_posts(raw_result, cleaned, keys)
+            if keys is not None
+            else None,
+        )
 
     async def _people_pager_outlasted(
         self, clicks: int, *, ended: bool

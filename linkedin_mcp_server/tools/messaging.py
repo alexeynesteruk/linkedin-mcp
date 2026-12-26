@@ -178,12 +178,7 @@ def register_messaging_tools(
             else:
                 linkedin_username = normalize_person_identifier(linkedin_username or "")
             extractor = await get_ready_extractor(ctx, tool_name="get_conversation")
-            logger.info(
-                "Fetching conversation: username=%s, thread_id=%s, index=%d",
-                linkedin_username,
-                thread_id,
-                index,
-            )
+            logger.info("Reading conversation")
 
             await ctx.report_progress(
                 progress=0, total=100, message="Loading conversation"
@@ -257,9 +252,7 @@ def register_messaging_tools(
             if not keywords.strip():
                 raise InvalidReferenceError("keywords must not be blank")
             extractor = await get_ready_extractor(ctx, tool_name="search_conversations")
-            logger.info(
-                "Searching conversations: keywords='%s', limit=%d", keywords, limit
-            )
+            logger.info("Searching conversations (limit=%d)", limit)
 
             await ctx.report_progress(
                 progress=0, total=100, message="Searching messages"
@@ -317,7 +310,7 @@ def register_messaging_tools(
         try:
             thread_id = normalize_thread_id(thread_id)
             extractor = await get_ready_extractor(ctx, tool_name="archive_conversation")
-            logger.info("Archiving conversation: %s", thread_id)
+            logger.info("Archiving conversation")
             await ctx.report_progress(
                 progress=0, total=100, message="Opening conversation"
             )
@@ -457,9 +450,7 @@ def register_messaging_tools(
             extractor = await get_ready_extractor(ctx, tool_name="send_message")
 
             if thread_id is not None:
-                logger.info(
-                    "Replying in thread %s (confirm_send=%s)", thread_id, confirm_send
-                )
+                logger.info("Replying in thread (confirm_send=%s)", confirm_send)
                 await ctx.report_progress(
                     progress=0, total=100, message="Replying in thread"
                 )
@@ -471,8 +462,7 @@ def register_messaging_tools(
                 )
             else:
                 logger.info(
-                    "Sending message to %s (confirm_send=%s)",
-                    linkedin_username,
+                    "Sending message (confirm_send=%s)",
                     confirm_send,
                 )
                 await ctx.report_progress(
@@ -544,9 +534,7 @@ def register_messaging_tools(
             extractor = await get_ready_extractor(
                 ctx, tool_name="reply_to_conversation"
             )
-            logger.info(
-                "Replying in thread %s (confirm_send=%s)", thread_id, confirm_send
-            )
+            logger.info("Replying in thread (confirm_send=%s)", confirm_send)
             await ctx.report_progress(
                 progress=0, total=100, message="Replying in thread"
             )

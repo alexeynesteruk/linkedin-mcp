@@ -2298,7 +2298,9 @@ class TestCapturePlans:
             ),
             (
                 "https://www.linkedin.com/company/acme/posts/?viewAsMember=true",
-                CaptureMode.ACTIVITY | CaptureMode.POST_PERMALINKS,
+                CaptureMode.ACTIVITY
+                | CaptureMode.POST_PERMALINKS
+                | CaptureMode.POST_CARDS,
             ),
             (
                 "https://www.linkedin.com/search/results/people/"

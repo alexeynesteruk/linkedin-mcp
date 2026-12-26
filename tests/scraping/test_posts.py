@@ -65,7 +65,9 @@ class TestSearchPosts:
                 result["url"],
                 section_name="search_results",
                 plan=CapturePlan(
-                    CaptureMode.SEARCH_RESULTS | CaptureMode.POST_PERMALINKS,
+                    CaptureMode.SEARCH_RESULTS
+                    | CaptureMode.POST_PERMALINKS
+                    | CaptureMode.POST_CARDS,
                     max_scrolls=15,
                 ),
             )
@@ -107,7 +109,9 @@ class TestSearchPosts:
                 ANY,
                 section_name="search_results",
                 plan=CapturePlan(
-                    CaptureMode.SEARCH_RESULTS | CaptureMode.POST_PERMALINKS,
+                    CaptureMode.SEARCH_RESULTS
+                    | CaptureMode.POST_PERMALINKS
+                    | CaptureMode.POST_CARDS,
                     max_scrolls=10,
                 ),
             )
@@ -137,7 +141,9 @@ class TestSearchPosts:
                 ANY,
                 section_name="search_results",
                 plan=CapturePlan(
-                    CaptureMode.SEARCH_RESULTS | CaptureMode.POST_PERMALINKS,
+                    CaptureMode.SEARCH_RESULTS
+                    | CaptureMode.POST_PERMALINKS
+                    | CaptureMode.POST_CARDS,
                     max_scrolls=posts_module._CONTENT_SCROLLS_PER_REQUESTED_PAGE,
                 ),
             )
@@ -270,3 +276,37 @@ def test_one_requested_page_is_five_scrolls():
     changed scroll budget belongs in a diff that says so.
     """
     assert posts_module._CONTENT_SCROLLS_PER_REQUESTED_PAGE == 5
+
+
+async def test_search_posts_pairs_only_evidenced_cards_with_permalinks():
+    from .policy_scenarios import _COMMON_ALLOWED, _page, _root, boundaries
+    from .support.policy_trace import FakeClock, ScriptedResponse, TraceRecorder
+    from .test_post_cards import KEY, URN, card, payload
+
+    recorder = TraceRecorder(
+        "search-cards",
+        _COMMON_ALLOWED | {"response.body.start", "response.body.finish"},
+    )
+    page = _page(recorder).script(
+        "evaluate:root_content",
+        {**_root("Alpha\nBeta"), "cards": [card(), card(key=KEY, excerpt="Beta")]},
+    )
+    response = ScriptedResponse(
+        recorder, "https://www.linkedin.com/search/results/content/", payload().encode()
+    )
+    setattr(response, "headers", {"content-type": "text/html"})
+    page.script("goto", lambda: page.emit("response", response))
+    async with boundaries(recorder, FakeClock(recorder)):
+        with recorder.context("search_posts"):
+            result = await _search(page).search_posts("engines", max_pages=1)
+    assert result["sections"] == {"search_results": "Alpha\nBeta"}
+    assert result["references"]["search_results"][0]["url"] == f"/feed/update/{URN}/"
+    assert result["posts"] == [
+        {"excerpt": "Alpha", "permalink": None, "identity_status": "unresolved"},
+        {
+            "excerpt": "Beta",
+            "permalink": f"/feed/update/{URN}/",
+            "identity_status": "verified",
+        },
+    ]
+    page.assert_clean()

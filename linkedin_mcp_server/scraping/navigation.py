@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any, Literal
 
 import logging
-import re
 
 from linkedin_mcp_server.core.auth import (
     detect_auth_barrier,
@@ -72,13 +71,6 @@ class PageNavigator:
     def __init__(self, session: ScrapingSession):
         self._session = session
 
-    @staticmethod
-    def _normalize_body_marker(value: Any) -> str:
-        """Compress body text into a short, single-line diagnostic marker."""
-        if not isinstance(value, str):
-            return ""
-        return re.sub(r"\s+", " ", value).strip()[:200]
-
     async def _log_navigation_failure(
         self,
         target_url: str,
@@ -86,46 +78,13 @@ class PageNavigator:
         navigation_error: Exception,
         hops: list[str],
     ) -> None:
-        """Emit structured diagnostics for a failed target navigation."""
-        page = self._session.page
-        try:
-            title = await page.title()
-        except Exception:
-            title = ""
-
-        try:
-            auth_barrier = await detect_auth_barrier(page)
-        except Exception:
-            auth_barrier = None
-
-        try:
-            remember_me_visible = (await page.locator("#rememberme-div").count()) > 0
-        except Exception:
-            remember_me_visible = False
-
-        try:
-            body_marker = self._normalize_body_marker(
-                await page.evaluate("() => document.body?.innerText || ''")
-            )
-        except Exception:
-            body_marker = ""
-
+        # Both driver exceptions and redirect URLs can contain names and
+        # search queries. Never read the page body to write an error log.
         logger.warning(
-            "Navigation to %s failed (wait_until=%s, error=%s). "
-            "current_url=%s title=%r auth_barrier=%s remember_me=%s hops=%s body_marker=%r",
-            target_url,
+            "Navigation failed (wait_until=%s, error=%s, hops=%d)",
             wait_until,
-            # Redacted like the traces above: a driver error can quote the
-            # proxy URL, and this log is what users paste into issue reports.
-            redact_proxy_credentials(
-                f"{type(navigation_error).__name__}: {navigation_error}"
-            ),
-            page.url,
-            title,
-            auth_barrier,
-            remember_me_visible,
-            hops,
-            body_marker,
+            type(navigation_error).__name__,
+            len(hops),
         )
 
     async def _raise_if_auth_barrier(
@@ -139,7 +98,7 @@ class PageNavigator:
         if not barrier:
             return
 
-        logger.warning("Authentication barrier detected on %s: %s", url, barrier)
+        logger.warning("Authentication barrier detected")
         message = (
             "LinkedIn requires interactive re-authentication. "
             "Run with --login and complete the account selection/sign-in flow."
@@ -293,7 +252,7 @@ class PageNavigator:
                 "extractor-auth-barrier",
                 extra={"target_url": url, "barrier": barrier},
             )
-            logger.warning("Authentication barrier detected on %s: %s", url, barrier)
+            logger.warning("Authentication barrier detected")
             raise AuthenticationError(
                 "LinkedIn requires interactive re-authentication. "
                 "Run with --login and complete the account selection/sign-in flow."
@@ -309,7 +268,7 @@ class PageNavigator:
         await self._goto_with_auth_checks(url, deadline=deadline)
 
     @contextmanager
-    def _watching_navigations(self) -> Iterator[list[str]]:
+    def _watching_navigations(self) -> Generator[list[str]]:
         """Record main-frame navigations for the duration of the block.
 
         The address is not the signal. A reload replaces the document and

@@ -6,6 +6,7 @@ import logging
 import re
 from typing import Any
 
+from linkedin_mcp_server.scraping.post_cards import CARD_READ_JS
 from linkedin_mcp_server.scraping.session import ScrapingSession
 from linkedin_mcp_server.scraping.text import strip_linkedin_noise
 
@@ -54,8 +55,11 @@ class PageContentReader:
     async def _extract_root_content(
         self,
         selectors: list[str],
+        *,
+        post_cards: bool = False,
     ) -> dict[str, Any]:
         """Extract innerText and raw anchor metadata from the first matching root."""
+        finish = CARD_READ_JS if post_cards else "return { source, text, references };"
         result = await self._session.page.evaluate(
             """({ selectors }) => {
                 const normalize = value => (value || '').replace(/\\s+/g, ' ').trim();
@@ -154,7 +158,9 @@ class PageContentReader:
                     })
                     .filter(Boolean);
 
-                return { source, text, references };
+                """
+            + finish
+            + """
             }""",
             {"selectors": selectors},
         )

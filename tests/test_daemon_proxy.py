@@ -13,7 +13,7 @@ import datetime
 import inspect
 import json
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -105,7 +105,7 @@ class _NothingIsListening(ClientTransport):
         self.url = url
 
     @asynccontextmanager
-    async def connect_session(self, **_kwargs: Any) -> AsyncIterator[Any]:
+    async def connect_session(self, **_kwargs: Any) -> AsyncGenerator[Any]:
         raise httpx2.ConnectError(f"nothing is listening on {self.url}")
         yield  # noqa: W0101 - unreachable, and an async generator needs one
 
@@ -125,7 +125,7 @@ class _OnTheRealSession(FastMCPTransport):
     """
 
     @asynccontextmanager
-    async def connect_session(self, **kwargs: Any) -> AsyncIterator[Any]:
+    async def connect_session(self, **kwargs: Any) -> AsyncGenerator[Any]:
         async with super().connect_session(**kwargs) as session:
             self.adjust(session)
             yield session
@@ -1694,7 +1694,7 @@ class _DiesAsTheCallsSessionCloses(_OnTheRealSession):
         self.closing_failures = 0
 
     @asynccontextmanager
-    async def connect_session(self, **kwargs: Any) -> AsyncIterator[Any]:
+    async def connect_session(self, **kwargs: Any) -> AsyncGenerator[Any]:
         calls = 0
         async with super().connect_session(**kwargs) as session:
             send_request = session.send_request
@@ -3191,7 +3191,7 @@ class _HeldAtConnect(FastMCPTransport):
         self.release = asyncio.Event()
 
     @asynccontextmanager
-    async def connect_session(self, **kwargs: Any) -> AsyncIterator[Any]:
+    async def connect_session(self, **kwargs: Any) -> AsyncGenerator[Any]:
         self.reached.set()
         await self.release.wait()
         async with super().connect_session(**kwargs) as session:
@@ -3604,7 +3604,7 @@ class _HandsOverAWrapper(FastMCPTransport):
         self.closed = False
 
     @asynccontextmanager
-    async def connect_session(self, **kwargs: Any) -> AsyncIterator[Any]:
+    async def connect_session(self, **kwargs: Any) -> AsyncGenerator[Any]:
         try:
             async with super().connect_session(**kwargs) as session:
                 yield _Delegating(session)

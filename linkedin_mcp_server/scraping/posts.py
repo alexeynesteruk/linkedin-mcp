@@ -112,7 +112,9 @@ class PostSearch:
             url,
             section_name="search_results",
             plan=CapturePlan(
-                CaptureMode.SEARCH_RESULTS | CaptureMode.POST_PERMALINKS,
+                CaptureMode.SEARCH_RESULTS
+                | CaptureMode.POST_PERMALINKS
+                | CaptureMode.POST_CARDS,
                 max_scrolls,
             ),
         )
@@ -147,6 +149,8 @@ class PostSearch:
                 }
 
         result: dict[str, Any] = {"url": url, "sections": sections}
+        if sections and extracted.posts:
+            result["posts"] = extracted.posts
         if references:
             result["references"] = references
         if section_errors:

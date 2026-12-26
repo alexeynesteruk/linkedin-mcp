@@ -2204,7 +2204,9 @@ def test_browser_gate_opens_only_after_armed_observation() -> None:
 
 
 def test_by_handle_file_information_matches_win32_layout() -> None:
-    fields = probe._ByHandleFileInformation._fields_
+    layout = probe._ByHandleFileInformation._fields_
+    assert all(len(field) == 2 for field in layout)
+    fields = [(field[0], field[1]) for field in layout]
     assert [name for name, _field_type in fields] == [
         "dwFileAttributes",
         "ftCreationTime",

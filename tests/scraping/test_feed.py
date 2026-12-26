@@ -24,6 +24,7 @@ from linkedin_mcp_server.scraping.contracts import (
 )
 from linkedin_mcp_server.scraping.feed import FeedScraper
 from linkedin_mcp_server.scraping.navigation import PageNavigator
+from linkedin_mcp_server.scraping.post_cards import PostKeys
 from linkedin_mcp_server.scraping.session import ScrapingSession
 
 from .policy_scenarios import _COMMON_ALLOWED, _page, _root, boundaries
@@ -87,6 +88,7 @@ class TestFeedListenerLifecycle:
             captured_urls: list[str],
             pending_reads: list[asyncio.Task[None]],
             max_scrolls: int | None = None,
+            keys: PostKeys | None = None,
         ) -> ExtractedSection:
             assert url == "https://www.linkedin.com/feed/"
             assert num_posts == 3
@@ -120,6 +122,7 @@ class TestFeedListenerLifecycle:
             captured_urls: list[str],
             pending_reads: list[asyncio.Task[None]],
             max_scrolls: int | None = None,
+            keys: PostKeys | None = None,
         ) -> ExtractedSection:
             task = asyncio.create_task(failing_read())
             await asyncio.wait({task})
@@ -1046,3 +1049,31 @@ class TestNotifications:
         assert error["error_type"] == (
             "rate_limit" if case == "chrome" else "RuntimeError"
         )
+
+
+async def test_feed_matches_a_rendered_key_without_following_a_post():
+    from .support.policy_trace import ScriptedResponse
+    from .test_post_cards import KEY, URN, card, payload
+
+    recorder = TraceRecorder(
+        "feed-card", _COMMON_ALLOWED | {"response.body.start", "response.body.finish"}
+    )
+    page = _page(recorder).script(
+        "evaluate:root_content", {**_root("Alpha"), "cards": [card(key=KEY)]}
+    )
+    response = ScriptedResponse(
+        recorder, "https://www.linkedin.com/feed/", payload().encode()
+    )
+    page.script("mouse.wheel", lambda: page.emit("response", response))
+    async with boundaries(recorder, FakeClock(recorder)):
+        with recorder.context("extract_feed", "feed"):
+            result = await _scraper(page).extract_feed(num_posts=1, max_scrolls=1)
+    assert result.posts == [
+        {
+            "excerpt": "Alpha",
+            "permalink": f"/feed/update/{URN}/",
+            "identity_status": "verified",
+        }
+    ]
+    assert result.text == "Alpha"
+    page.assert_clean()

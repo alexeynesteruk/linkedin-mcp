@@ -5,6 +5,13 @@
   "resources": [
     {
       "type": "git",
+      "name": "pymysql",
+      "url": "https://github.com/PyMySQL/PyMySQL",
+      "branch": "main",
+      "specialNotes": "MySQL client for the shared LinkedIn account limits."
+    },
+    {
+      "type": "git",
       "name": "fastmcp",
       "url": "https://github.com/jlowin/fastmcp",
       "branch": "main",

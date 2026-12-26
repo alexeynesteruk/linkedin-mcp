@@ -457,6 +457,9 @@ class BrowserManager:
             else:
                 raise TypeError("Browser launch env must be a mapping")
             browser_environment.update(self._process_environment)
+            # Chromium has no role in storing or acknowledging safety holds.
+            browser_environment.pop("LINKEDIN_SAFETY_DATABASE_URL", None)
+            browser_environment.pop("LINKEDIN_HTTP_TOKEN", None)
             context_options["env"] = browser_environment
 
             # No ``user_agent`` here, deliberately. Patchright leaves the client
