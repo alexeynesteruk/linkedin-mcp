@@ -903,6 +903,10 @@ class SectionCapture:
                 "Overlay wait timed out on %s; checking roots at read time", url
             )
 
+        # The dialog that satisfied the wait may itself be a warning.
+        if guarded():
+            await self._session.check_rate_limit()
+
         # Do not dismiss the contact-info modal. Only the source from this read
         # may authorize contact content; its body fallback must never do so (#1094).
         raw_result = await self._content._extract_root_content(

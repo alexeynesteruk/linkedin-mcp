@@ -20,10 +20,13 @@ from linkedin_mcp_server.scraping.capture import (
     CapturePlan,
     SectionCapture,
 )
+from linkedin_mcp_server.scraping.connection_actions import ConnectionActions
 from linkedin_mcp_server.scraping.contracts import (
     ExtractedSection,
     RATE_LIMITED_SECTION_TEXT,
 )
+from linkedin_mcp_server.scraping.person import PersonScraper
+from linkedin_mcp_server.scraping.session import ScrapingSession
 from linkedin_mcp_server.server import create_mcp_server
 
 
@@ -354,8 +357,6 @@ async def test_withdraw_and_username_resolution_share_the_person_budget():
 async def test_profile_and_search_never_scroll_even_with_high_requested_limit(
     monkeypatch, extractor
 ):
-    from linkedin_mcp_server.scraping.person import PersonScraper
-
     extractor.return_value.scrape_person.return_value = {
         "url": "sample",
         "sections": {"main_profile": "sample"},
@@ -385,14 +386,91 @@ async def test_profile_and_search_never_scroll_even_with_high_requested_limit(
     assert session.check_rate_limit.await_count >= 2
 
 
-async def test_delayed_warning_not_dismissed():
+@pytest.mark.parametrize("tool", ["connect_with_person", "withdraw_invitation"])
+async def test_invitation_profile_reads_do_not_scroll(tool):
+    session = MagicMock(spec=ScrapingSession)
+    session.page = MagicMock(url="https://www.linkedin.com/in/sample/")
+    session.page.wait_for_selector = AsyncMock()
+    session.page.evaluate = AsyncMock(return_value=None)
+    navigator = AsyncMock()
+    content = AsyncMock()
+    content._extract_root_content.return_value = {"text": "", "references": []}
+    capture = SectionCapture(session, navigator, content)
+    person = PersonScraper(session, navigator, capture, AsyncMock())
+    actions = ConnectionActions(
+        session, navigator, lambda name: person.scrape_person(name, {"main_profile"})
+    )
+    async with safety.browser_access(tool, {}):
+        result = await getattr(actions, tool)("sample")
+    assert result["status"] == "unavailable"
+    content._extract_root_content.assert_awaited_once()
+    session.scroll_body.assert_not_awaited()
+
+
+async def test_warning_arriving_during_contact_overlay_wait_stops_extraction():
+    page = MagicMock(url="https://www.linkedin.com/in/me/overlay/contact-info/")
+    page.locator.return_value.count = AsyncMock(return_value=1)
+    notices = []
+    page.locator.return_value.all_inner_texts = AsyncMock(return_value=notices)
+    page.wait_for_selector = AsyncMock(
+        side_effect=lambda selector: notices.append("Automated activity detected")
+    )
+    content = AsyncMock()
+    content._extract_root_content.return_value = {
+        "source": "root",
+        "text": "Automated activity detected",
+        "references": [],
+    }
+    capture = SectionCapture(ScrapingSession(page), AsyncMock(), content)
+    with pytest.raises(safety.AccessBlocked):
+        async with safety.browser_access(
+            "get_my_profile", {"sections": "contact_info"}
+        ):
+            await capture.capture(
+                page.url, "contact_info", CapturePlan(CaptureMode.OVERLAY)
+            )
+    content._extract_root_content.assert_not_awaited()
+    assert safety.status()["hold"]
+
+
+@pytest.mark.parametrize("dialog", ["invitation", "profile", "withdrawal", "dismiss"])
+async def test_warning_blocks_connection_dialog_actions(dialog):
+    page = MagicMock(url="https://www.linkedin.com/in/sample/")
+    page.locator.return_value.first.wait_for = AsyncMock()
+    page.locator.return_value.all_inner_texts = AsyncMock(
+        return_value=["Automated activity detected"]
+    )
+    page.locator.return_value.count = AsyncMock(return_value=0)
+    page.keyboard.press = AsyncMock()
+    page.evaluate = AsyncMock(return_value=True)
+    page.wait_for_selector = AsyncMock()
+    actions = ConnectionActions(ScrapingSession(page), AsyncMock(), AsyncMock())
+    tool = "withdraw_invitation" if dialog == "withdrawal" else "connect_with_person"
+    with pytest.raises(safety.AccessBlocked):
+        async with safety.browser_access(tool, {}):
+            if dialog == "invitation":
+                await actions._dialog_is_open()
+            elif dialog == "profile":
+                await actions._submit_profile_invite_dialog()
+            elif dialog == "withdrawal":
+                await actions._click_confirm_dialog_primary()
+            else:
+                await actions._dismiss_dialog()
+    page.keyboard.press.assert_not_awaited()
+    page.evaluate.assert_not_awaited()
+    assert safety.status()["hold"]
+
+
+@pytest.mark.parametrize(
+    "notice",
+    ["Automated activity detected", "Verify you’re human", "PROVE  YOU’RE HUMAN"],
+)
+async def test_delayed_warning_not_dismissed(notice):
     from linkedin_mcp_server.core.utils import handle_modal_close
 
     page = MagicMock(url="https://www.linkedin.com/feed/")
     page.locator.return_value.first.is_visible = AsyncMock(return_value=True)
-    page.locator.return_value.all_inner_texts = AsyncMock(
-        return_value=["Automated activity detected"]
-    )
+    page.locator.return_value.all_inner_texts = AsyncMock(return_value=[notice])
     with pytest.raises(safety.AccessBlocked):
         async with safety.browser_access("get_feed", {}):
             await handle_modal_close(page)

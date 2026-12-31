@@ -34,6 +34,7 @@ import logging
 from patchright.async_api import ElementHandle, JSHandle
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from linkedin_mcp_server.account_safety import guarded
 from linkedin_mcp_server.core.destination import linkedin_element
 from linkedin_mcp_server.core.exceptions import OffLinkedInLandingError
 import linkedin_mcp_server.scraping.connection as connection
@@ -823,6 +824,12 @@ class ConnectionActions:
         self._navigator = navigator
         self._read_main_profile = read_main_profile
 
+    async def _check_dialog_warning(self) -> None:
+        # Recheck after waits and before acting. A warning can replace the
+        # invitation, and must never be dismissed as a failed submission.
+        if guarded():
+            await self._session.check_rate_limit()
+
     async def _dialog_is_open(self, *, timeout: int = 1000) -> bool:
         """Return whether a dialog is open, waiting up to ``timeout`` ms for one.
 
@@ -838,9 +845,12 @@ class ConnectionActions:
         ).first
         try:
             await locator.wait_for(state="visible", timeout=timeout)
-            return True
         except Exception:
-            return False
+            visible = False
+        else:
+            visible = True
+        await self._check_dialog_warning()
+        return visible
 
     async def _invite_dialog_state(self) -> _InviteDialogState | None:
         """Read the one open invite dialog; None when the read proves nothing."""
@@ -901,6 +911,7 @@ class ConnectionActions:
         None unless exactly one dialog is open; the caller releases the
         handle.
         """
+        await self._check_dialog_warning()
         try:
             handle = await self._session.page.evaluate_handle(
                 INVITE_DIALOG_ELEMENT_JS, {"part": part, "fromEnd": from_end}
@@ -1015,6 +1026,7 @@ class ConnectionActions:
 
     async def _dismiss_dialog(self) -> None:
         """Dismiss any open dialog via Escape key (structural)."""
+        await self._check_dialog_warning()
         await self._session.page.keyboard.press("Escape")
         try:
             await self._session.page.wait_for_selector(
@@ -1219,6 +1231,7 @@ class ConnectionActions:
             return True
         except PlaywrightTimeoutError:
             logger.debug("Profile invite dialog did not open from the More menu")
+            await self._check_dialog_warning()
             return False
 
     async def _click_connect_control(self, username: str) -> bool:
@@ -1239,10 +1252,12 @@ class ConnectionActions:
             return True
         except PlaywrightTimeoutError:
             logger.debug("Profile invite dialog did not open after the click")
+            await self._check_dialog_warning()
             return False
 
     async def _submit_profile_invite_dialog(self) -> bool:
         """Send, without a note, from the invite dialog opened on the profile."""
+        await self._check_dialog_warning()
         buttons = self._session.page.locator(_PROFILE_INVITE_SEND_SELECTOR)
         try:
             count = await buttons.count()
@@ -1255,6 +1270,7 @@ class ConnectionActions:
             raise
         except Exception:
             logger.debug("Profile invite send click failed", exc_info=True)
+            await self._check_dialog_warning()
             await self._session.page.keyboard.press("Escape")
             return False
         try:
@@ -1263,6 +1279,7 @@ class ConnectionActions:
             )
         except PlaywrightTimeoutError:
             logger.debug("Profile invite dialog did not close after submit")
+        await self._check_dialog_warning()
         return True
 
     async def _submit_invite_dialog(
@@ -1851,6 +1868,7 @@ class ConnectionActions:
 
     async def _click_confirm_dialog_primary(self) -> bool:
         """Click the primary (last) button of the open confirmation dialog."""
+        await self._check_dialog_warning()
         try:
             return bool(
                 await self._session.page.evaluate(CLICK_CONFIRM_DIALOG_PRIMARY_JS)

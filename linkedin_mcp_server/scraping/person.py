@@ -241,6 +241,11 @@ class PersonScraper:
         profile_urn: str | None = None
         rate_limited = False
 
+        # Connection and withdrawal checks also read profiles, bypassing the
+        # get_person_profile tool's scroll limit. Only get_my_profile allows /me/.
+        if guarded() and not allow_self_alias:
+            max_scrolls = 0
+
         requested_ordered = [
             spec
             for spec in _person_section_specs(PERSON_SECTIONS, max_scrolls)

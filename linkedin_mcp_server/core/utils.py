@@ -14,7 +14,7 @@ from patchright.async_api import (
 
 from linkedin_mcp_server.account_safety import guarded, stop_on_warning
 
-from .auth import raise_if_auth_route
+from .auth import _normalized_page_text, raise_if_auth_route
 from .destination import linkedin_element
 from .exceptions import OffLinkedInLandingError, RateLimitError
 
@@ -251,7 +251,7 @@ _WARNING_TEXT = {
 
 
 def _warning_text(text: str) -> bool:
-    normalized = " ".join(text.casefold().split())
+    normalized = _normalized_page_text(text)
     return len(normalized) < 2000 and any(
         phrase in normalized for phrases in _WARNING_TEXT.values() for phrase in phrases
     )
