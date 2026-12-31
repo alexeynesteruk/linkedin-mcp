@@ -17,6 +17,10 @@ RUN uv pip install --python /app/.venv/bin/python --no-deps --compile-bytecode \
 # Preserve the absolute venv path in both stages. The runtime needs no uv cache,
 # development files, or second copy of the source tree.
 FROM python-base
+# Patchright's bundled Node requires libatomic even for a CDP-only connection.
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd --gid 1600 mcp \
     && useradd --uid 1600 --gid 1600 --no-create-home --home-dir /data \
         --shell /usr/sbin/nologin mcp \
@@ -39,6 +43,7 @@ COPY docker-entrypoint-cdp.sh /usr/local/bin/linkedin-cdp-entrypoint
 RUN chmod 0755 /usr/local/bin/linkedin-cdp-entrypoint
 
 USER 1600:1600
+RUN python -m patchright --version
 
 ENTRYPOINT ["linkedin-cdp-entrypoint"]
 CMD []

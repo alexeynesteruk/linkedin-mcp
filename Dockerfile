@@ -40,7 +40,9 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/patchright
 # One-shot CLI modes re-run the installer to record profile-local metadata. It
 # exits without downloading when this exact revision is present, but still needs
 # to acquire its cache lock as pwuser.
-RUN patchright install-deps chromium && \
+# The Node driver needs libatomic before it can install browser dependencies.
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && \
+    patchright install-deps chromium && \
     patchright install chromium --no-shell && \
     apt-get update && apt-get install -y --no-install-recommends \
         tini openbox x11vnc novnc websockify && \

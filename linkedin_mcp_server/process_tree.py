@@ -762,13 +762,9 @@ def _windows_process_created(handle: Any) -> Any:
 def _patchright_driver_process(playwright: Any) -> Any:
     """The Node driver process behind one Patchright ``Playwright`` handle.
 
-    Measured against patchright 1.61.2 and 1.63.0 (``_impl/_transport.py``,
-    identical in both): the async
-    driver is started by ``asyncio.create_subprocess_exec`` inside
-    ``PipeTransport.connect`` and kept on the transport as ``_proc``, reached
-    from the public object through ``_impl_obj._connection._transport``. Private
-    the whole way, so ``tests/test_process_tree.py`` pins the shape against a
-    real driver rather than against a hand-written double.
+    Patchright keeps the subprocess on ``PipeTransport._proc``. The transport
+    belongs to the connection in 1.61.2 and 1.63.0, and to the client in
+    1.66.1. ``tests/test_process_tree.py`` checks the installed driver.
 
     Raises rather than returning None on anything unexpected. The caller uses
     this to build the only attribution Windows has, and a launch it cannot
@@ -777,6 +773,10 @@ def _patchright_driver_process(playwright: Any) -> Any:
     impl = getattr(playwright, "_impl_obj", playwright)
     connection = getattr(impl, "_connection", None)
     transport = getattr(connection, "_transport", None)
+    if transport is None:
+        # Patchright 1.66.1 keeps it on the client behind ``stop`` instead.
+        manager = getattr(getattr(playwright, "stop", None), "__self__", None)
+        transport = getattr(getattr(manager, "_client", None), "_transport", None)
     process = getattr(transport, "_proc", None)
     if process is None:
         raise ProcessTreeError("Patchright exposed no driver process to contain")

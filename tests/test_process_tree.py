@@ -3555,6 +3555,14 @@ class TestTheBrowserLaunchJob:
         with pytest.raises(process_tree.ProcessTreeError, match="no driver process"):
             process_tree._patchright_driver_process(SimpleNamespace())
 
+    def test_the_driver_is_found_in_the_patchright_1_66_layout(self):
+        process = object()
+        client = SimpleNamespace(_transport=SimpleNamespace(_proc=process))
+        stop = SimpleNamespace(__self__=SimpleNamespace(_client=client))
+        playwright = SimpleNamespace(stop=stop)
+
+        assert process_tree._patchright_driver_process(playwright) is process
+
     def test_a_drained_job_is_ended_and_its_handle_released(
         self, monkeypatch: pytest.MonkeyPatch
     ):
@@ -3632,8 +3640,8 @@ class TestTheBrowserLaunchJob:
 async def test_the_patchright_driver_process_is_a_popen_this_module_can_assign():
     """The dependency shape the Windows containment is built on, measured.
 
-    Everything above this line reaches into patchright privates
-    (``_impl_obj._connection._transport._proc``) and then into asyncio's
+    The launch job reaches into Patchright's private transport and then
+    into asyncio's
     (``_transport.get_extra_info("subprocess")``). A hand-written double for
     either would freeze an assumption rather than check one, so this draws the
     real driver and compares what came back.
