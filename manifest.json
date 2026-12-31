@@ -10,9 +10,9 @@
     "email": "daniel@sticker.name",
     "url": "https://daniel.sticker.name/"
   },
-  "homepage": "https://github.com/stickerdaniel/linkedin-mcp-server",
-  "documentation": "https://github.com/stickerdaniel/linkedin-mcp-server#readme",
-  "support": "https://github.com/stickerdaniel/linkedin-mcp-server/issues",
+  "homepage": "https://github.com/alexeynesteruk/linkedin-mcp",
+  "documentation": "https://github.com/alexeynesteruk/linkedin-mcp/blob/main/docs/account-safety.md",
+  "support": "https://github.com/alexeynesteruk/linkedin-mcp#setup-from-source-develop--contribute",
   "license": "Apache-2.0",
   "keywords": [
     "mcp",
@@ -35,7 +35,8 @@
         "--project",
         "${__dirname}",
         "-m",
-        "linkedin_mcp_server"
+        "linkedin_mcp_server",
+        "--no-auto-import"
       ],
       "env": {
         "LINKEDIN_MCP_RUNTIME": "mcpb"

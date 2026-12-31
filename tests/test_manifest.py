@@ -109,6 +109,18 @@ def _env_mappings(manifest: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def test_bundle_disables_automatic_browser_import(manifest, monkeypatch):
+    from linkedin_mcp_server.config.loaders import load_config
+
+    config = _mcp_config(manifest)
+    monkeypatch.setenv("AUTO_IMPORT_FROM_BROWSER", "true")
+    for name, value in config["env"].items():
+        monkeypatch.setenv(name, value)
+    args = config["args"]
+    settings = load_config(args[args.index("linkedin_mcp_server") + 1 :])
+    assert settings.browser.auto_import_from_browser is False
+
+
 def test_every_referenced_key_is_declared(manifest: dict[str, Any]) -> None:
     declared = set(manifest.get("user_config", {}))
     referenced = {key for key, _ in _references(_mcp_config(manifest))}
