@@ -2,7 +2,7 @@
 
 Diagnostics belong to one call. A separate persistent account hold applies
 to every LinkedIn refusal, including responses received between calls. The
-listener reads only the status, URL and Retry-After, never response bodies.
+listener reads only the status, URL, Retry-After and cf-mitigated headers, never response bodies.
 
 Global rather than per-page, like the browser it observes: one process drives
 one shared page, and `raise_tool_error` is reached through call paths that
@@ -195,6 +195,12 @@ def _record(response: Any) -> None:
     try:
         status = int(response.status)
         if status not in THROTTLED_STATUSES:
+            # A challenge can arrive between calls. Keep plain 403s and
+            # challenges from third-party assets out of the account ledger.
+            if response.headers.get(
+                "cf-mitigated"
+            ) == "challenge" and is_linkedin_landing(str(response.url)):
+                report_refusal(_retry_after(response) or 0)
             return
         url = str(response.url)
         # Another host's 429 is no word from LinkedIn: a proxy or captive

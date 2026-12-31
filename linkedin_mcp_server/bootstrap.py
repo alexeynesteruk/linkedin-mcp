@@ -194,7 +194,7 @@ _CREDENTIALS_IN_URL = re.compile(r"[/\\]{2}[^/\\\s]*@")
 #: SECRET`` therefore printed everything from the quote onwards. What the closing
 #: marker actually needs is held back in ``_held_back_closer`` instead, which is
 #: two characters rather than the whole tail.
-_URL_IN_TEXT = re.compile(r"(?i)\b(https?):[/\\]{2}(\S*)")
+_URL_IN_TEXT = re.compile(r"(?i)(https?):[/\\]{2}(\S*)")
 #: Where an authority ends. Backslashes are normalised to slashes first, as Node
 #: does before resolving, so they are not in this class.
 _AUTHORITY_ENDS = re.compile(r"[/?#]")
@@ -208,7 +208,7 @@ _AUTHORITY_ENDS = re.compile(r"[/?#]")
 #: text: a URL run ends at whitespace and a userinfo ends at the first slash as
 #: well, so an opener with either of those between itself and the cut can no
 #: longer reach across it, and the cut in front of it is free.
-_SCHEME_OPENS = re.compile(r"(?i)\bhttps?:[/\\]{2}(?=\S*\Z)")
+_SCHEME_OPENS = re.compile(r"(?i)https?:[/\\]{2}(?=\S*\Z)")
 _CREDENTIAL_OPENS = re.compile(r"[/\\]{2}(?=[^/\\\s]*\Z)")
 #: An opener that has not finished arriving, anchored at the cut. A buffer
 #: ending in ``h`` can be the first character of ``https://SECRET``, and a cut
@@ -216,6 +216,7 @@ _CREDENTIAL_OPENS = re.compile(r"[/\\]{2}(?=[^/\\\s]*\Z)")
 #: yet for anything above to find. Every proper prefix of one is here, which
 #: covers a cut inside a whole opener as the same case.
 _OPENER_PENDING = re.compile(r"(?i)(?:\b(?:h|ht|htt|https?:?[/\\]?)|[/\\])\Z")
+_GLUED_OPENER_PENDING = re.compile(r"(?i)(?:h|ht|htt|https?:?[/\\]?)\Z")
 #: Where a run ends. The ``\S`` of ``_URL_IN_TEXT``, so the two agree on what
 #: one run is.
 _WHITESPACE = re.compile(r"\s")
@@ -957,7 +958,7 @@ async def stop_background_browser_setup() -> None:
         _state.last_error = "Browser setup task was cancelled during shutdown"
     except Exception as exc:
         _state.setup_state = SetupState.FAILED
-        _state.last_error = str(exc)
+        _state.last_error = _safe_to_print(str(exc))
     if caller_cancel is not None:
         raise caller_cancel
 
@@ -3352,6 +3353,26 @@ def _restored_markers(text: str, held: list[str]) -> str:
     return "".join(part + marker for part, marker in zip(parts, held)) + parts[-1]
 
 
+_RAW_URL_START = re.compile(r"(?i)https?:[/\\]{2}")
+
+
+def _strip_terminal_control(match: re.Match[str]) -> str:
+    # An incomplete CSI such as ESC [ can consume the initial h of a URL
+    # as its command letter. Preserve only that letter when it starts a
+    # scheme or a partial scheme at a chunk boundary, never the control.
+    start = match.end() - 1
+    if (
+        match[0].startswith("\x1b[")
+        and match[0][-1] in "hH"
+        and (
+            _RAW_URL_START.match(match.string, start)
+            or _GLUED_OPENER_PENDING.fullmatch(match.string, start)
+        )
+    ):
+        return match[0][-1]
+    return ""
+
+
 def _safe_to_print(text: str) -> str:
     """Text with its terminal controls and its URL credentials taken out.
 
@@ -3380,7 +3401,7 @@ def _safe_to_print(text: str) -> str:
     has to spell patchright's own constant, and a value carrying a scheme still
     loses everything below its origin in the pass underneath.
     """
-    text = _TERMINAL_CONTROLS.sub("", text)
+    text = _TERMINAL_CONTROLS.sub(_strip_terminal_control, text)
     configured_values = _configured_download_hosts()
     if configured_values:
         text, held = _held_markers(text)
@@ -3486,7 +3507,9 @@ def _forced_fragment(text: str, cut: int) -> tuple[str, str, bool]:
         return _OMITTED_RUN_HEAD, remaining, running
     # Whichever of the two opens first, and never at zero: an opener there that
     # reached this line is the ordinary-output case, which keeps the plain cut.
-    stops = [start for start in (pending, opened) if start]
+    glued = _GLUED_OPENER_PENDING.search(text, 0, cut)
+    held = None if glued is None else glued.start()
+    stops = [start for start in (pending, opened, held) if start]
     stop = min(stops) if stops else cut
     return text[:stop], text[stop:], False
 
@@ -3522,7 +3545,7 @@ class _RedactedTail:
     def finish(self) -> str:
         """The retained text, redacted, with a partial character resolved."""
         self._append(self._decoder.decode(b"", final=True))
-        self._bound()
+        self._bound(final=True)
         return self._text
 
     def _append(self, decoded: str) -> None:
@@ -3533,7 +3556,7 @@ class _RedactedTail:
             decoded, self._dropping = _dropped_run(decoded)
         self._text += decoded
 
-    def _bound(self) -> None:
+    def _bound(self, final: bool = False) -> None:
         """Redact, then trim, and never in the other order.
 
         Deferred until a trim is due or the text is asked for, because text only
@@ -3546,6 +3569,8 @@ class _RedactedTail:
             return
         cut = len(self._text) - self._limit
         opening = _run_opening(self._text, cut)
+        if final and opening is not None and opening.re is _OPENER_PENDING:
+            opening = None
         # A configured mirror value that is still arriving is a secret this trim
         # would behead: the part that names it is in front of the cut and the
         # private path is behind it, and the exact replacement above can never
@@ -3553,7 +3578,8 @@ class _RedactedTail:
         # so it is looked up by name.
         pending = _pending_value_start(self._text, cut)
         if pending is None and (opening is None or not _is_a_url(opening)):
-            self._text = self._text[cut:]
+            glued = None if final else _GLUED_OPENER_PENDING.search(self._text, 0, cut)
+            self._text = self._text[cut if glued is None else glued.start() :]
             return
         # Keeping a tail means dropping heads, and the head of a URL is the part
         # that names it. What a cut here would leave prints as ordinary text, so
@@ -3928,8 +3954,10 @@ async def _refresh_background_task_state() -> None:
             logger.warning("Patchright Chromium browser setup task cancelled")
         except Exception as exc:
             _state.setup_state = SetupState.FAILED
-            _state.last_error = str(exc)
-            logger.warning("Patchright Chromium browser setup failed: %s", exc)
+            _state.last_error = _safe_to_print(str(exc))
+            logger.warning(
+                "Patchright Chromium browser setup failed: %s", _state.last_error
+            )
         else:
             _state.setup_state = SetupState.READY
             _state.setup_completed_at = utcnow_iso()
@@ -3948,9 +3976,9 @@ async def _refresh_background_task_state() -> None:
             from linkedin_mcp_server.core.exceptions import AccountRestrictedError
 
             _state.auth_state = AuthState.FAILED
-            _state.last_error = str(exc)
+            _state.last_error = _safe_to_print(str(exc))
             _state.account_restricted = isinstance(exc, AccountRestrictedError)
-            logger.warning("LinkedIn login bootstrap failed: %s", exc)
+            logger.warning("LinkedIn login bootstrap failed: %s", _state.last_error)
         else:
             _state.auth_state = AuthState.READY
             _state.auth_completed_at = utcnow_iso()
@@ -4289,6 +4317,22 @@ async def _try_auto_import_session(ctx: Context | None = None) -> bool:
         set_headless(prev_headless)
 
 
+def _unattended_http() -> bool:
+    server = get_config().server
+    return (
+        process_role() is ServerRole.DIRECT
+        and server.transport == "streamable-http"
+        and not is_loopback_host(server.host)
+    )
+
+
+def _require_operator_login() -> NoReturn:
+    raise AuthenticationBootstrapFailedError(
+        "LinkedIn requires an operator to reconnect on the server. "
+        "Automatic login is disabled for remote requests."
+    )
+
+
 async def _start_login_if_needed(
     ctx: Context | None = None, *, superseded_by: str | None | object = UNGUARDED
 ) -> None:
@@ -4307,6 +4351,10 @@ async def _start_login_if_needed(
             # scraped and the client may run the call again once it has signed in.
             nothing_ran_yet=True,
         )
+
+    # A remote request must not rotate a profile or start an interactive login.
+    if _unattended_http():
+        _require_operator_login()
 
     # Imported here, like the other core exceptions in this module, to keep
     # bootstrap out of the config -> core import cycle.
@@ -4549,6 +4597,8 @@ def _raise_if_auth_quiescent() -> None:
         _auth_quiescent = False
         _auth_quiescent_generation = None
         return
+    if _unattended_http():
+        _require_operator_login()
     raise AuthStaleOnOwnerError(
         "The shared LinkedIn browser's session stopped working, and it cannot "
         "sign in by itself. Retry this tool: the client will open a login "
@@ -4611,6 +4661,15 @@ async def invalidate_auth_and_trigger_relogin(
             "cannot sign in by itself. Retry this tool: the client will open a "
             "login window."
         )
+
+    if _unattended_http():
+        generation = (
+            current_login_generation()
+            if stale_generation is UNGUARDED
+            else stale_generation
+        )
+        go_auth_quiescent(generation if isinstance(generation, str) else None)
+        _require_operator_login()
 
     logger.warning("Invalidating stale auth state and triggering re-login")
     async with _lock:

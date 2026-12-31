@@ -14,6 +14,8 @@ from typing import Any
 import anyio
 
 from linkedin_mcp_server import safety_mysql
+from linkedin_mcp_server.config import get_config
+from linkedin_mcp_server.config.schema import configured_cdp_url
 
 _DAY = 86400
 _PERSON = {
@@ -22,6 +24,7 @@ _PERSON = {
     "connect_with_person",
     "withdraw_invitation",
     "send_message",
+    "reply_to_conversation",
 }
 _STOP = (
     "LinkedIn access is on hold. Do not retry or switch tools. "
@@ -66,6 +69,8 @@ def _use_mysql() -> bool:
         and os.environ.get("LINKEDIN_SAFETY_DIR")
         and "LINKEDIN_SAFETY_DATABASE_URL" not in os.environ
         and not os.environ.get("LINKEDIN_CDP_URL")
+        # CLI flags and the detached owner can select CDP without an env var.
+        and not configured_cdp_url(get_config().browser)
     ):
         return False
     raise AccessBlocked(_STORAGE_ERROR)

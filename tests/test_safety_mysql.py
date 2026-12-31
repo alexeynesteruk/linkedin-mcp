@@ -45,6 +45,19 @@ def test_invalid_config_has_no_database_or_file_fallback(monkeypatch, mysql, url
     connect.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "flags", [["--attach-cdp"], ["--cdp-url", "http://localhost:9222"]]
+)
+def test_cli_attachment_cannot_use_a_local_ledger(flags):
+    from linkedin_mcp_server.config import load_config, set_config
+
+    set_config(load_config(flags))
+    with pytest.raises(safety.AccessBlocked, match="unavailable"):
+        safety._admit("get_feed", {})
+    assert safety.status()["hold"]
+    assert not safety._path().exists()
+
+
 def test_cdp_never_uses_a_local_database(monkeypatch):
     monkeypatch.setenv("LINKEDIN_CDP_URL", "http://127.0.0.1:9222")
     with pytest.raises(safety.AccessBlocked):

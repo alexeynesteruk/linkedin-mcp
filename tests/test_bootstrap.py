@@ -1186,6 +1186,28 @@ class TestSetupGate:
         release.set()
         await task
 
+    @pytest.mark.parametrize("task_name", ["setup_task", "login_task"])
+    async def test_background_error_redacts_credentials_before_reporting(
+        self, task_name, caplog
+    ):
+        from linkedin_mcp_server import bootstrap
+
+        async def failed():
+            raise RuntimeError(
+                "failed on https://service:user-secret@cdn.example/signed-path"
+            )
+
+        initialize_bootstrap("managed")
+        state = get_bootstrap_state()
+        task = asyncio.create_task(failed())
+        setattr(state, task_name, task)
+        await asyncio.wait({task})
+        await bootstrap._refresh_background_task_state()
+        for detail in (state.last_error, caplog.text):
+            assert detail and "cdn.example" in detail
+            assert "user-secret" not in detail
+            assert "signed-path" not in detail
+
     async def test_immediate_setup_failure_uses_the_setup_error_contract(
         self, isolate_profile_dir, monkeypatch
     ):
@@ -1958,6 +1980,7 @@ class TestTwoStageInstall:
         with pytest.raises(TimeoutError, match="supervisor did not arm"):
             await bootstrap._run_background_browser_setup()
 
+    @pytest.mark.usefixtures("host_runtime")
     async def test_slow_profile_ownership_cannot_block_the_deadline(
         self, isolate_profile_dir, monkeypatch
     ):
@@ -3105,29 +3128,29 @@ class TestInstallerSupervisorLaunch:
         target = tmp_path / "chromium-1234"
         target.mkdir()
         (target / "archive.zip").write_bytes(b"x" * 16)
-        # pathlib reaches the file through os.stat, with follow_symlinks off.
-        real_stat = os.stat
+        # Path.lstat uses os.stat on 3.12/3.13 and os.lstat on 3.14.
+        real_lstat = Path.lstat
 
         def failing(code):
-            def answer(path, **rest):
-                if str(path).endswith("archive.zip"):
+            def answer(path):
+                if path == target / "archive.zip":
                     raise OSError(code, os.strerror(code))
-                return real_stat(path, **rest)
+                return real_lstat(path)
 
             return answer
 
-        monkeypatch.setattr(bootstrap.os, "stat", failing(errno.EIO))
+        monkeypatch.setattr(Path, "lstat", failing(errno.EIO))
         with pytest.raises(BrowserSetupFailedError, match="could not be measured"):
             bootstrap._installer_download_snapshot(tmp_path, (target,))
 
-        monkeypatch.setattr(bootstrap.os, "stat", failing(errno.ENOENT))
+        monkeypatch.setattr(Path, "lstat", failing(errno.ENOENT))
         measured = bootstrap._installer_download_snapshot(tmp_path, (target,))
 
         assert not [entry for entry in measured if entry[0].endswith("archive.zip")], (
             "and an entry the installer removed mid-walk is still ordinary"
         )
 
-        monkeypatch.setattr(bootstrap.os, "stat", failing(errno.EACCES))
+        monkeypatch.setattr(Path, "lstat", failing(errno.EACCES))
         if os.name == "nt":
             # Windows says this instead of reporting a delete-pending file gone.
             bootstrap._installer_download_snapshot(tmp_path, (target,))
@@ -7831,6 +7854,78 @@ class TestInstallerLinesAgainstARealPipe:
         assert pieces == ["   indented"]
 
 
+@pytest.mark.parametrize("prefix", ["mirror", "\x1b[0m"])
+def test_glued_url_never_survives_a_split_installer_tail(prefix):
+    from linkedin_mcp_server.bootstrap import _RedactedTail
+
+    for limit in (12, 24, 80):
+        tail = _RedactedTail(limit)
+        for byte in f"{prefix}https://cdn.example/secret-value".encode():
+            tail.feed(bytes([byte]))
+        assert "secret-value" not in tail.finish()
+
+
+@pytest.mark.parametrize("scheme", ["http", "HTTPS"])
+def test_incomplete_terminal_control_cannot_consume_a_url_scheme(scheme):
+    from linkedin_mcp_server.bootstrap import _RedactedTail
+
+    raw = f"install progress: \x1b[{scheme}://cdn.example/secret-value/x.zip".encode()
+    for cut in range(len(raw) + 1):
+        for limit in (8, 15, 80):
+            tail = _RedactedTail(limit)
+            tail.feed(raw[:cut])
+            tail.feed(raw[cut:])
+            retained = tail.finish()
+            assert "secret-value" not in retained
+            assert "\x1b" not in retained
+
+
+class TestInstallerLinesAcrossAStagedRead:
+    """A forced fragment goes out while the rest of its line has not arrived."""
+
+    async def _staged(self, first: bytes, rest: bytes) -> list[str]:
+        from linkedin_mcp_server.bootstrap import _installer_lines
+
+        reader = asyncio.StreamReader(limit=2**22)
+        lines = _installer_lines(reader)
+        reader.feed_data(first)
+        emitted = [await anext(lines)]
+        reader.feed_data(rest)
+        reader.feed_eof()
+        return emitted + [line async for line in lines]
+
+    @pytest.mark.parametrize(
+        "before_the_cut", ["h", "ht", "htt", "http", "https", "https:", "https:/"]
+    )
+    async def test_a_glued_url_arriving_across_a_forced_cut_keeps_its_secret(
+        self, before_the_cut
+    ):
+        from linkedin_mcp_server.bootstrap import _MAX_LINE_CHARS
+
+        url = "https://cdn.example/s3cr3tZQX/x.zip"
+        arrived = len(before_the_cut) + 1
+        padding = "x" * (_MAX_LINE_CHARS - len(before_the_cut))
+
+        emitted = await self._staged(
+            (padding + url[:arrived]).encode(), (url[arrived:] + "\n").encode()
+        )
+
+        assert "s3cr3tZQX" not in "".join(emitted)
+        assert "".join(emitted).startswith(padding)
+
+    async def test_scheme_relative_userinfo_across_a_forced_cut_keeps_its_secret(self):
+        from linkedin_mcp_server.bootstrap import _MAX_LINE_CHARS
+
+        padding = "x" * (_MAX_LINE_CHARS - 1)
+
+        emitted = await self._staged(
+            (padding + "//").encode(), b"user:s3cr3tZQX@host.example/p\n"
+        )
+
+        assert "s3cr3tZQX" not in "".join(emitted)
+        assert "".join(emitted).startswith(padding)
+
+
 class TestInstallCallbackThreading:
     """Only the CLI path prints; the background path stays silent."""
 
@@ -8156,6 +8251,7 @@ class TestEnsureBrowserInstalled:
 
         assert calls["value"] == 0
 
+    @pytest.mark.usefixtures("host_runtime")
     async def test_cdp_url_marks_background_setup_ready_without_installing(
         self, monkeypatch
     ):
@@ -8396,7 +8492,7 @@ class TestPatchrightCommandTargetContract:
     def test_the_locked_release_is_the_one_this_contract_describes(self):
         import importlib.metadata
 
-        assert importlib.metadata.version("patchright") == "1.64.4"
+        assert importlib.metadata.version("patchright") == "1.66.1"
 
     def _assert_is_an_ffmpeg_directory(self, name: str) -> None:
         """Pin the kind, and the revision to one this browsers.json names.
@@ -9261,6 +9357,13 @@ class TestAutoLogin:
         monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
         assert _auto_import_allowed() is False
 
+    def test_cdp_skips_desktop_import_even_when_enabled(self, monkeypatch):
+        config = _auto_import_config(flag=True, is_interactive=True)
+        config.browser.cdp_url = "http://127.0.0.1:9222"
+        monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
+        initialize_bootstrap("managed")
+        assert not _auto_import_allowed()
+
     def test_predicate_docker(self, monkeypatch):
         config = _auto_import_config(flag=True, is_interactive=True)
         monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
@@ -9573,6 +9676,7 @@ class TestAutoImportSkippedForProxy:
         monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
         assert _auto_import_allowed() is False
 
+    @pytest.mark.usefixtures("host_runtime")
     def test_predicate_still_allows_it_without_a_proxy(self, monkeypatch):
         config = _auto_import_config(flag=True, is_interactive=True)
         monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
@@ -9588,6 +9692,7 @@ class TestProxyErrorSurvivesTheImportTask:
     to fail through the same proxy, hiding the real cause.
     """
 
+    @pytest.mark.usefixtures("host_runtime")
     async def test_proxy_error_propagates_out_of_the_awaited_task(
         self, isolate_profile_dir, monkeypatch, _stub_import_env
     ):
@@ -9851,6 +9956,7 @@ class TestAnOwnerNeverSignsInItself:
         rotated.assert_not_called()
         started_login.assert_not_called()
 
+    @pytest.mark.usefixtures("host_runtime")
     async def test_auto_import_is_refused(self, isolate_profile_dir, monkeypatch):
         # As a predicate test beside the Docker and proxy ones, because gating
         # only the call site would leave the next caller free to reopen the hole.
@@ -10187,6 +10293,7 @@ class TestTheAutomaticPathCarriesWhatItObserved:
     unguarded default, which is what makes it an override rather than a request.
     """
 
+    @pytest.mark.usefixtures("host_runtime")
     async def test_the_gate_hands_on_the_generation_it_just_read(
         self, isolate_profile_dir, monkeypatch
     ):
@@ -10245,3 +10352,45 @@ class TestTheAutomaticPathCarriesWhatItObserved:
         default = inspect.signature(interactive_login).parameters["superseded_by"]
 
         assert default.default is UNGUARDED
+
+
+async def test_unattended_http_waits_for_explicit_login(
+    isolate_profile_dir, monkeypatch
+):
+    from linkedin_mcp_server import bootstrap
+    from linkedin_mcp_server.config import set_config
+
+    config = _auto_import_config(
+        flag=False, transport="streamable-http", host="0.0.0.0"
+    )
+    set_config(config)
+    initialize_bootstrap("managed")
+    monkeypatch.setattr(bootstrap, "_uses_custom_chrome", lambda: True)
+
+    monkeypatch.setattr(bootstrap, "_run_login_flow", AsyncMock())
+
+    async def blocked_requests():
+        for _ in range(2):
+            with pytest.raises(AuthenticationBootstrapFailedError, match="operator"):
+                await ensure_tool_ready_or_raise("get_my_profile")
+        assert get_bootstrap_state().login_task is None
+
+    profile = isolate_profile_dir
+    profile.mkdir(parents=True, exist_ok=True)
+    sentinel = profile / "Local State"
+    sentinel.write_text("preserve")
+    await blocked_requests()
+
+    _make_auth_ready(profile)
+    await ensure_tool_ready_or_raise("get_my_profile")
+    with pytest.raises(AuthenticationBootstrapFailedError, match="operator"):
+        await invalidate_auth_and_trigger_relogin(stale_generation="gen-1")
+    await blocked_requests()
+    assert sentinel.read_text() == "preserve"
+    assert not list(profile.parent.glob("invalid-state-*"))
+
+    state = source_state_path(profile)
+    data = json.loads(state.read_text())
+    data["login_generation"] = "gen-2"
+    state.write_text(json.dumps(data))
+    await ensure_tool_ready_or_raise("get_my_profile")

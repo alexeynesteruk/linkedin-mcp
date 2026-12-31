@@ -30,7 +30,8 @@ ledger. The owner closes its idle browser or its own attached tab. Another
 process may already be executing a call. If a write was interrupted, check
 its outcome manually before considering any further action.
 
-Hold detection covers LinkedIn HTTP 429 and 999, recognized checkpoint,
+Hold detection covers LinkedIn HTTP 429 and 999, responses marked
+`cf-mitigated: challenge` on LinkedIn, recognized checkpoint,
 challenge and account restriction routes, suspected throttled sections,
 and selected short English alerts or error pages. A detected refusal
 interrupts the active browser call. The tool does not retry the refused
@@ -60,8 +61,8 @@ record directories or use another tool to get around a refusal.
 The local limits apply to attempts, including errors and cancellations.
 They allow five browser calls in a rolling minute and 30 in 24 hours. Of
 these, at most three in 24 hours can be people searches, profile reads,
-connection requests, invitation withdrawals, `send_message` calls or
-username-based conversation lookups combined. Use a known thread ID to read
+connection requests, invitation withdrawals, `send_message` or
+`reply_to_conversation` calls, or username-based conversation lookups combined. Use a known thread ID to read
 a particular conversation. A call can involve several browser requests.
 These numbers provide no assurance of account safety or permission.
 
@@ -95,6 +96,7 @@ cleanup on the next idle check.
 Only isolated developer fixtures may explicitly select
 `LINKEDIN_SAFETY_BACKEND=sqlite` with an absolute `LINKEDIN_SAFETY_DIR`.
 Leave both the database URL and `LINKEDIN_CDP_URL` unset for these tests.
+The `--attach-cdp` and `--cdp-url` flags also require MySQL.
 MySQL failures never switch to SQLite.
 
 ## Review before resuming

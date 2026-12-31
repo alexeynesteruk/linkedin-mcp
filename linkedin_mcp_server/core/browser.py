@@ -404,8 +404,10 @@ class BrowserManager:
             try:
                 await self._start_attached()
             except BaseException as exc:
-                closed, _ = await await_deferring_cancels(self.close())
+                closed, cancelled = await await_deferring_cancels(self.close())
                 self._close_confirmed = closed
+                if cancelled:
+                    raise asyncio.CancelledError from exc
                 if not closed:
                     raise BrowserShutdownUnconfirmedError(
                         "Detaching from the existing Chrome did not finish, "
@@ -622,8 +624,9 @@ class BrowserManager:
             # detached browser. This is idempotent with the two launch checkpoints
             # above and must run before cleanup can make ancestry disappear. A
             # cancel arriving meanwhile is held like one during the close below,
-            # and this handler raises anyway once the profile is settled.
-            await self._remember_detached_groups()
+            # and is raised as a cancel once the profile is settled, never as
+            # the launch failure it interrupted.
+            registration_cancelled = await self._remember_detached_groups()
             # BaseException so a cancelled launch is cleaned up too: Chromium may
             # already be running, and leaving it would hold the profile.
             #
@@ -635,7 +638,7 @@ class BrowserManager:
             # real (a tool timeout racing server shutdown), and a second one
             # landing on the shield would discard the very result that decides
             # whether the profile may be handed on.
-            closed, _ = await await_deferring_cancels(self.close())
+            closed, close_cancelled = await await_deferring_cancels(self.close())
             # The same field ``__aexit__`` writes, because this is the same
             # answer and there is no exit to write it: a failing ``start()``
             # means ``__aenter__`` raised, and Python then never calls
@@ -647,6 +650,8 @@ class BrowserManager:
             # skipped the guardian release and left the retired session in
             # quarantine for the life of the process.
             self._close_confirmed = closed
+            if registration_cancelled or close_cancelled:
+                raise asyncio.CancelledError from e
             if isinstance(e, BrowserDowngradeError):
                 # Through untouched, and ahead of the shutdown check rather than
                 # after it. Both wrappings below carry a recovery that would
@@ -1044,9 +1049,53 @@ class BrowserManager:
         domain, but Chromium's internal store uses ``.linkedin.com``.
         """
         domain = cookie.get("domain", "")
-        if domain in (".www.linkedin.com", "www.linkedin.com"):
+        if isinstance(domain, str) and domain.lstrip(".").lower() == "www.linkedin.com":
             cookie = {**cookie, "domain": ".linkedin.com"}
         return cookie
+
+    @staticmethod
+    def _is_linkedin_cookie(cookie: Any) -> bool:
+        if not isinstance(cookie, dict):
+            return False
+        domain = cookie.get("domain")
+        if not isinstance(domain, str):
+            return False
+        domain = domain.lstrip(".").lower()
+        return domain == "linkedin.com" or domain.endswith(".linkedin.com")
+
+    @classmethod
+    def _portable_linkedin_cookies(
+        cls,
+        all_cookies: list[Any],
+        allowed_names: frozenset[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Normalize and deduplicate cookies safe for portable persistence."""
+        cookies_by_identity: dict[tuple[Any, ...], dict[str, Any]] = {}
+        for raw_cookie in all_cookies:
+            if not cls._is_linkedin_cookie(raw_cookie):
+                continue
+            cookie = cls._normalize_cookie_domain(raw_cookie)
+            name = cookie.get("name")
+            value = cookie.get("value")
+            if not isinstance(name, str) or not isinstance(value, str):
+                continue
+            if allowed_names is not None and name not in allowed_names:
+                continue
+            if name == "li_at" and not value.strip():
+                continue
+            identity = (
+                name,
+                cookie.get("domain"),
+                cookie.get("path", "/"),
+                cookie.get("partitionKey"),
+                cookie.get("_crHasCrossSiteAncestor"),
+            )
+            cookies_by_identity[identity] = cookie
+        return list(cookies_by_identity.values())
+
+    @staticmethod
+    def _has_usable_li_at(cookies: list[dict[str, Any]]) -> bool:
+        return any(cookie["name"] == "li_at" for cookie in cookies)
 
     async def export_cookies(self, cookie_path: str | Path | None = None) -> bool:
         """Export LinkedIn cookies to a portable JSON file."""
@@ -1067,11 +1116,13 @@ class BrowserManager:
             all_cookies = await asyncio.wait_for(
                 self._context.cookies(), timeout=_CLEANUP_TIMEOUT_SECONDS
             )
-            cookies = [
-                self._normalize_cookie_domain(c)
-                for c in all_cookies
-                if "linkedin.com" in c.get("domain", "")
-            ]
+            cookies = self._portable_linkedin_cookies(all_cookies)
+            if not self._has_usable_li_at(cookies):
+                logger.warning(
+                    "Cannot export cookies: LinkedIn session cookie li_at is missing "
+                    "or empty"
+                )
+                return False
             secure_mkdir(path.parent)
             harden_linkedin_tree(path.parent)
             secure_write_text(
@@ -1197,16 +1248,13 @@ class BrowserManager:
                 preset_name
             )
 
-            cookies = [
-                self._normalize_cookie_domain(c)
-                for c in all_cookies
-                if "linkedin.com" in c.get("domain", "")
-                and c.get("name") in bridge_cookie_names
-            ]
-
-            has_li_at = any(c.get("name") == "li_at" for c in cookies)
+            cookies = self._portable_linkedin_cookies(
+                all_cookies,
+                allowed_names=bridge_cookie_names,
+            )
+            has_li_at = self._has_usable_li_at(cookies)
             if not has_li_at:
-                logger.warning("No li_at cookie found in %s", path)
+                logger.warning("No non-empty li_at cookie found in %s", path)
                 return False
 
             # A pre-import visit leaves anonymous JSESSIONID/bscookie/timezone on

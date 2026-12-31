@@ -129,6 +129,18 @@ async def test_opt_in_search_drops_bios_and_query_from_both_representations(
     assert b"private-query" not in database and b"example-" not in database
 
 
+async def test_replies_share_the_person_limit_with_other_sends():
+    for name in ("send_message", "reply_to_conversation", "linkedin_send_message"):
+        async with safety.browser_access(name, {"thread_id": "2-example"}):
+            pass
+    with pytest.raises(safety.AccessBlocked, match="limit reached"):
+        async with safety.browser_access(
+            "linkedin_reply_to_conversation", {"thread_id": "2-example"}
+        ):
+            pytest.fail("fourth send was admitted")
+    safety._admit("get_conversation", {"thread_id": "2-example"})
+
+
 async def test_failed_calls_share_the_person_limit_across_tools_and_processes(
     monkeypatch,
 ):
@@ -175,7 +187,7 @@ def test_parallel_reservations_and_rolling_windows(monkeypatch):
     assert try_job(None)
 
 
-def _respond(status, host="www.linkedin.com", wait="120"):
+def _respond(status, host="www.linkedin.com", wait="120", **headers):
     page = MagicMock()
     watch_responses(page)
     handlers = {c.args[0]: c.args[1] for c in page.on.call_args_list}
@@ -185,10 +197,22 @@ def _respond(status, host="www.linkedin.com", wait="120"):
         SimpleNamespace(
             status=status,
             url=f"https://{host}/feed/",
-            headers={"retry-after": wait},
+            headers={"retry-after": wait, **headers},
             request=request,
         )
     )
+
+
+def test_late_challenge_sets_hold_without_reporting_a_throttle():
+    from linkedin_mcp_server.core.throttle import browser_call_record, throttled_count
+
+    with browser_call_record():
+        _respond(403)
+        _respond(403, "notlinkedin.com", **{"cf-mitigated": "challenge"})
+        assert not safety.status()["hold"]
+        _respond(403, **{"cf-mitigated": "challenge"})
+        assert safety.status()["hold"]
+        assert throttled_count() == 0
 
 
 @pytest.mark.parametrize("status", [429, 999])

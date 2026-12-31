@@ -6,6 +6,21 @@ service, its logs and an existing Chrome with remote debugging on loopback.
 Keep the debugging port private. Anyone who can control it can use the
 signed-in browser.
 
+## Keep authentication on the server
+
+Deploy the MCP from this checkout with `Dockerfile.cdp`. Keep the signed-in
+Chrome profile on a persistent volume owned by Chrome. Each client uses the
+same MCP endpoint. CDP skips local browser import and never needs the Mac
+Keychain. If the session expires, the operator signs in through that Chrome.
+
+Supply `LINKEDIN_HTTP_TOKEN`, `LINKEDIN_CDP_URL` and
+`LINKEDIN_SAFETY_DATABASE_URL` through the service environment when starting
+the container. Mount the database CA read-only. Keep secrets, profiles and
+cookie exports out of source control and images. The HTTP token authenticates
+MCP requests. The database stores [attempts and holds](account-safety.md).
+Neither replaces the browser session. Preserve both the profile and the
+ledger when replacing the MCP container.
+
 ## Check the service first
 
 1. Initialize an MCP client with the service's credentials. For HTTP, verify
