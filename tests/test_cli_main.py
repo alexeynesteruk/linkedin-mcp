@@ -910,6 +910,7 @@ def test_clear_profile_and_exit_clears_all_auth_state(
     assert "authentication state cleared" in captured.out.lower()
 
 
+@pytest.mark.usefixtures("host_runtime")
 class TestForwardingToASharedOwner:
     """Which server this process builds, and what it does when there is no owner.
 
@@ -1457,6 +1458,7 @@ def _protocol() -> int:
     return PROTOCOL_VERSION
 
 
+@pytest.mark.usefixtures("host_runtime")
 class TestRetiringASharedBrowser:
     """--logout, --login and --import-from-browser under a shared browser.
 
@@ -2254,7 +2256,7 @@ class TestStatusUnderAHeldProfile:
     """``--status`` while another process holds the profile lease."""
 
     @pytest.fixture(autouse=True)
-    def _machine(self, monkeypatch, tmp_path, isolate_profile_dir):
+    def _machine(self, monkeypatch, tmp_path, isolate_profile_dir, host_runtime):
         from linkedin_mcp_server import daemon_descriptor
         from linkedin_mcp_server.exceptions import BrowserBusyError
         from linkedin_mcp_server.session_state import (

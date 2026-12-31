@@ -392,6 +392,7 @@ async def test_status_preserves_the_next_setup_failure(server, monkeypatch, canc
 
 
 @pytest.mark.parametrize("kind", ["login", "import"])
+@pytest.mark.usefixtures("host_runtime")
 async def test_status_preserves_restriction_for_the_next_ordinary_call(
     server, monkeypatch, kind
 ):
@@ -413,6 +414,7 @@ async def test_status_preserves_restriction_for_the_next_ordinary_call(
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
+@pytest.mark.usefixtures("host_runtime")
 async def test_status_preserves_previous_login_failure_in_the_retry(
     server, monkeypatch, cancelled
 ):

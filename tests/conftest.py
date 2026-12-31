@@ -221,6 +221,12 @@ def isolate_profile_dir(ignore_the_developers_environment, tmp_path, monkeypatch
 
 
 @pytest.fixture
+def host_runtime(ignore_the_developers_environment, monkeypatch):
+    """Exercise desktop login and daemon paths even on a containerized runner."""
+    monkeypatch.setenv("LINKEDIN_MCP_CONTAINER", "false")
+
+
+@pytest.fixture
 def profile_dir(isolate_profile_dir):
     """Create a non-empty profile directory."""
     isolate_profile_dir.mkdir(parents=True, exist_ok=True)

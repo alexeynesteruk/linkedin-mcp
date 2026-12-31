@@ -1242,6 +1242,7 @@ class TestContainerDetection:
 
         cgroup = tmp_path / "cgroup"
         cgroup.write_text("0::/docker/3f2abc\n", encoding="utf-8")
+        monkeypatch.setattr(state, "_CONTAINER_MARKERS", ())
         monkeypatch.setattr(state, "_CGROUP_PROBES", (cgroup,))
         monkeypatch.setattr(state, "_MOUNTINFO_PROBES", ())
         monkeypatch.setenv("LINKEDIN_MCP_CONTAINER", "maybe")
@@ -1267,6 +1268,7 @@ class TestContainerDetection:
             "- btrfs /dev/vdb1 rw,subvol=/@\n",
             encoding="utf-8",
         )
+        monkeypatch.setattr(state, "_CONTAINER_MARKERS", ())
         monkeypatch.setattr(state, "_CGROUP_PROBES", (cgroup,))
         monkeypatch.setattr(state, "_MOUNTINFO_PROBES", (mountinfo,))
 
@@ -1339,6 +1341,7 @@ class TestContainerDetection:
             "900 30 0:70 / /var/lib/docker/overlay2/abc/merged rw shared:400 - overlay overlay rw\n",
             encoding="utf-8",
         )
+        monkeypatch.setattr(state, "_CONTAINER_MARKERS", ())
         monkeypatch.setattr(state, "_CGROUP_PROBES", (cgroup,))
         monkeypatch.setattr(state, "_MOUNTINFO_PROBES", (mountinfo,))
 
@@ -1356,6 +1359,7 @@ class TestContainerDetection:
             "30 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n",
             encoding="utf-8",
         )
+        monkeypatch.setattr(state, "_CONTAINER_MARKERS", ())
         monkeypatch.setattr(state, "_CGROUP_PROBES", (cgroup,))
         monkeypatch.setattr(state, "_MOUNTINFO_PROBES", (mountinfo,))
 

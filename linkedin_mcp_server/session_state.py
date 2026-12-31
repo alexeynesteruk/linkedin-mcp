@@ -361,14 +361,7 @@ def _is_container_runtime() -> bool:
     if override is not None:
         return override
 
-    if any(
-        path.exists()
-        for path in (
-            Path("/.dockerenv"),
-            Path("/run/.containerenv"),
-            Path("/run/containerenv"),
-        )
-    ):
+    if any(path.exists() for path in _CONTAINER_MARKERS):
         return True
 
     for probe in _CGROUP_PROBES:
@@ -399,6 +392,11 @@ _OVERRIDE_FALSE = ("0", "false", "no", "off")
 #: Named rather than inlined so a test can point the decision at a fixture.
 #: Both pid 1 and self are read: a process can be in a different namespace than
 #: init, and either being containerised is enough.
+_CONTAINER_MARKERS = (
+    Path("/.dockerenv"),
+    Path("/run/.containerenv"),
+    Path("/run/containerenv"),
+)
 _CGROUP_PROBES = (Path("/proc/1/cgroup"), Path("/proc/self/cgroup"))
 _MOUNTINFO_PROBES = (Path("/proc/1/mountinfo"), Path("/proc/self/mountinfo"))
 

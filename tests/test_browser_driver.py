@@ -1129,6 +1129,7 @@ class TestProxyLaunchOptions:
         # --force- variant. Passing one covers half the browser ladder.
         assert "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" in args
 
+    @pytest.mark.usefixtures("host_runtime")
     def test_no_proxy_leaves_webrtc_alone(self):
         """With a direct connection there is no bypass to prevent.
 
