@@ -1,6 +1,6 @@
 # MCP Server for LinkedIn
 
-**This fork starts paused.** Read the [account safety guide](docs/account-safety.md) before connecting a client. If LinkedIn has issued a warning, keep browser tools paused and review the notice manually. Public upstream installations have their own behavior.
+**This fork starts paused.** Read the [account safety guide](docs/account-safety.md) before connecting a client. If LinkedIn has issued a warning, keep browser tools paused and review the notice manually. Use the [source checkout](#setup-from-source-develop--contribute) or [shared Chrome deployment](docs/shared-chrome.md) for these controls. The public PyPI package, upstream bundles and Docker Hub images follow upstream policy.
 
 Feed, post search and company post results may include `posts` with short excerpts from the rendered page. Use a `permalink` only when `identity_status` is `verified`. An unresolved card has no link. Matching uses the current page and requires no extra navigation.
 
@@ -183,10 +183,7 @@ AI agent? Get a quick confirmation from the user before enabling automatic updat
 **Browser:**
 
 - `--no-headless` - Show the browser window (useful for debugging)
-- `--chrome-path PATH` - Path to a Chrome/Chromium executable. Ignored when attaching over CDP.
-- `--attach-cdp` - Drive a Chrome that is already running, instead of launching Patchright. Default endpoint is `http://127.0.0.1:9322`, the Mac tunnel to web-headed's agent-chrome (`LINKEDIN_CDP_URL` or `--cdp-url` overrides it; the host must be loopback). Opens a new tab in that Chrome and uses the LinkedIn session already there. If LinkedIn is not signed in, the server stops and tells you to log in once in that Chrome (web-headed noVNC at `http://localhost:6080/vnc.html?autoconnect=1&resize=scale`). It does not launch a second browser and does not import cookies from the Mac keychain. Omit the flag and the local Patchright profile (`~/.linkedin-mcp/profile`) works as before. The LinkedIn server itself still runs on this machine; only the browser is the existing agent-chrome.
-
-With `--attach-cdp`, local profile and cookie flags can be false even when Chrome is signed in. See [Verify a shared Chrome connection](docs/shared-chrome.md) for the checks that distinguish MCP readiness, browser attachment and LinkedIn sign-in.
+- `--chrome-path PATH` - Path to a Chrome/Chromium executable.
 
 **Other:**
 
@@ -613,6 +610,9 @@ set `LINKEDIN_HTTP_TOKEN` in the server environment and send the matching
 `Authorization: Bearer <token>` header with each request. A blank token prevents
 startup. The direct HTTP server allows unauthenticated access when the variable
 is absent. The CDP container requires a token. Use TLS for remote access.
+Keep a direct HTTP listener on loopback unless you have configured authentication.
+On a non-loopback bind, requests cannot open a login window or replace a stale
+session. The operator must restore sign-in on the server.
 
 **Test with mcp inspector:**
 
@@ -686,32 +686,17 @@ is absent. The CDP container requires a token. Use TLS for remote access.
 
 ## Setup from Source (Develop & Contribute)
 
-Contributions are welcome. See [CONTRIBUTING.md](https://github.com/stickerdaniel/linkedin-mcp-server/blob/main/CONTRIBUTING.md) for architecture guidelines and checklists. Search existing issues first, then use the [issue forms](https://github.com/stickerdaniel/linkedin-mcp-server/issues/new/choose) for anything new. AI agents follow the [issue-packet skill](https://github.com/stickerdaniel/linkedin-mcp-server/blob/main/.agents/skills/issue-packet/SKILL.md).
-
-**Prerequisites:** [Git](https://git-scm.com/downloads) and [uv](https://docs.astral.sh/uv/) installed
-
-### Installation
-
-**Run in a terminal**
+Install [Git](https://git-scm.com/downloads) and [uv](https://docs.astral.sh/uv/). See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks. Search existing issues before reporting a problem. AI agents should follow the [issue-packet skill](.agents/skills/issue-packet/SKILL.md).
 
 ```bash
-# 1. Clone repository
-git clone https://github.com/stickerdaniel/linkedin-mcp-server
-cd linkedin-mcp-server
-
-# 2. Install UV package manager (if not already installed)
-curl -LsSf https://astral.sh/uv/install.sh | sh
-
-# 3. Install dependencies
-uv sync
-uv sync --group dev
-
-# 4. Install pre-commit hooks
-uv run pre-commit install
-
-# 5. Start the server
-uv run -m linkedin_mcp_server
+git clone https://github.com/alexeynesteruk/linkedin-mcp.git
+cd linkedin-mcp
+uv sync --locked --group dev
+uv run --locked pre-commit install
+uv run --locked -m linkedin_mcp_server --no-auto-import
 ```
+
+The server starts paused. Configure the [shared ledger](docs/account-safety.md) before enabling browser access. For a hosted deployment, keep the session in [Chrome on the server](docs/shared-chrome.md). Clients connect over authenticated HTTP and need no local browser profile.
 
 ### Setup Help
 
@@ -726,7 +711,7 @@ uv run -m linkedin_mcp_server
 - `--login` - Open a browser to sign in and save the session
 - `--import-from-browser [BROWSER]` - Reuse a session from a locally signed-in Chromium browser (`chrome`, `chromium`, `brave`, `edge`, `arc`, `vivaldi`, `helium`, `yandex`, `whale`, `coccoc`, `opera`, `opera_gx`, `auto`). Bare flag picks `auto`, the most recently used browser with a live LinkedIn session.
 - `--auto-import` / `--no-auto-import` - Import a session from a signed-in local browser on the first tool call that needs one, before falling back to manual login (default: on). Skipped in Docker and on a non-loopback HTTP bind. On macOS the keychain may prompt once.
-- `--status` - Check whether the stored session is valid, then exit
+- `--status` - Check sign-in against LinkedIn and exit. During a hold use the offline `get_session_status` tool or `linkedin_health` instead.
 - `--logout` - Clear the stored session
 - `--user-data-dir PATH` - Browser profile directory (default: ~/.linkedin-mcp/profile). Rotating or clearing a session deletes this directory *and its parent*, which holds the stored cookies and derived profiles.
 - `--claim-profile-root` - Take over a profile directory the server will not claim on its own, such as one whose parent already holds other files. Needed once per directory.
@@ -754,6 +739,8 @@ uv run -m linkedin_mcp_server
 - `--no-headless` - Show the browser window (useful for debugging)
 - `--slow-mo MS` - Delay between browser actions (default: 0, useful for debugging)
 - `--viewport WxH` - Viewport size (default: 1280x720). Applies to windowless mode only; a headed launch uses the real window size.
+- `--attach-cdp` - Use an existing signed-in Chrome on loopback. Defaults to `http://127.0.0.1:9322` when `LINKEDIN_CDP_URL` is unset.
+- `--cdp-url URL` - Enable CDP and override the endpoint. Local session flags can be false while Chrome is signed in. See [shared Chrome checks](docs/shared-chrome.md).
 - `--chrome-path PATH` - Path to a Chrome/Chromium executable
 - `--installer-temp-dir PATH` - Existing directory for browser installation temporary files (environment: `INSTALLER_TEMP_DIR`).
 

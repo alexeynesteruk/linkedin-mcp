@@ -173,3 +173,11 @@ assets/*
 # exports through `cache-to: type=gha,mode=max`.
 .debug
 CLAUDE.local.md
+
+# Local authentication and debugging data
+**/cookies.json
+**/storage-state.json
+**/runtime-profiles
+**/.linkedin-mcp
+**/.linkedin-mcp-safety
+scripts/snapshot_dumps

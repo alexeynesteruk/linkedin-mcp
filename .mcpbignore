@@ -36,3 +36,11 @@ renovate.json
 *.mcpb
 *.dxt
 .DS_Store
+
+# Local authentication and debugging data
+**/cookies.json
+**/storage-state.json
+**/runtime-profiles
+**/.linkedin-mcp
+**/.linkedin-mcp-safety
+scripts/snapshot_dumps

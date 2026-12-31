@@ -36,6 +36,11 @@ This fork starts paused. Follow the [account safety guide](account-safety.md) to
 
 ## Quick Start
 
+The commands below use the upstream Docker Hub image. To use this fork's
+account controls, build from this checkout and follow the [shared Chrome
+guide](shared-chrome.md) for the CDP image. It uses the server's existing
+session and requires a bearer token and the shared MySQL ledger.
+
 The image ships full Chromium. Log in once through a browser the container shows you in your own browser tab.
 
 macOS / Linux:

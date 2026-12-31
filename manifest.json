@@ -4,7 +4,7 @@
   "display_name": "MCP Server for LinkedIn",
   "version": "4.26.1",
   "description": "MCP server that gives Claude access to LinkedIn profiles, companies, job details, and people search through your own account",
-  "long_description": "# MCP Server for LinkedIn\n\n> Disclaimer: This is an independent, community project. It is not affiliated with, authorized by, endorsed by, or sponsored by LinkedIn Corporation or Microsoft. \"LinkedIn\" is a registered trademark of LinkedIn Corporation and is used here only descriptively to identify the third-party service this software interoperates with.\n\nConnect Claude to your LinkedIn account with an MCP Bundle (MCPB, formerly DXT). The bundle starts quickly, downloads the Patchright Chromium browser in the background when needed, and opens LinkedIn login on the first auth-requiring tool call.\n\n## First-time managed runtime flow\n\n1. Install the `.mcpb` bundle in Claude Desktop.\n2. Start Claude Desktop; the MCP server starts and begins preparing the Patchright Chromium browser cache under `~/.linkedin-mcp/patchright-browsers`.\n3. If you call a tool before setup finishes, the tool returns a setup-in-progress error.\n4. On the first tool call that needs authentication, a browser window opens so you can sign into LinkedIn.\n5. Retry the tool after login completes.\n\nDocker remains available as a separate runtime path, but it still requires host-side `--login`.",
+  "long_description": "# MCP Server for LinkedIn\n\n> Disclaimer: This is an independent, community project. It is not affiliated with, authorized by, endorsed by, or sponsored by LinkedIn Corporation or Microsoft. \"LinkedIn\" is a registered trademark of LinkedIn Corporation and is used here only descriptively to identify the third-party service this software interoperates with.\n\nBrowser tools start paused. Before enabling them, configure the shared MySQL ledger and review the account safety guide in this fork. Use linkedin_health to check the policy without contacting LinkedIn. For an existing hosted service, connect to its authenticated HTTP endpoint instead of installing a local browser.",
   "author": {
     "name": "Daniel Sticker",
     "email": "daniel@sticker.name",
@@ -45,7 +45,7 @@
   "tools": [
     {
       "name": "get_person_profile",
-      "description": "Get detailed information from a LinkedIn profile including work history, education, certifications, skills, projects, connections, and recent posts"
+      "description": "Read the main page of one explicitly requested member without extra profile sections."
     },
     {
       "name": "get_my_profile",
@@ -65,7 +65,7 @@
     },
     {
       "name": "get_sidebar_profiles",
-      "description": "Extract profile URLs from LinkedIn sidebar recommendation sections on a profile page"
+      "description": "Disabled by account policy."
     },
     {
       "name": "get_company_profile",
@@ -81,7 +81,7 @@
     },
     {
       "name": "get_company_employees",
-      "description": "List employees at a company from the LinkedIn /people/ page, with optional keyword filter by name, title, or skill"
+      "description": "Disabled by account policy."
     },
     {
       "name": "get_job_details",
@@ -125,7 +125,7 @@
     },
     {
       "name": "search_people",
-      "description": "Search for people on LinkedIn by keywords, location, connection degree (1st/2nd/3rd), and current company"
+      "description": "In targeted mode, search one page by keyword and return up to three profile paths."
     },
     {
       "name": "get_inbox",

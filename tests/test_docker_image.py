@@ -178,6 +178,13 @@ _CONTEXT_INPUTS = ("build-constraints.txt", "docker-entrypoint.sh")
 # would otherwise put in a layer the release exports to the GitHub Actions
 # cache.
 _EXCLUDED_SENTINELS = (
+    "cookies.json",
+    "nested/cookies.json",
+    "nested/storage-state.json",
+    "auth/runtime-profiles/test/Default/Cookies",
+    ".linkedin-mcp/profile/Default/Cookies",
+    ".linkedin-mcp-safety/account.sqlite3",
+    "scripts/snapshot_dumps/run/profile.json",
     ".env",
     ".env.example",
     ".env.local",

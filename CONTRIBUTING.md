@@ -7,14 +7,15 @@ Contributions are welcome. Search existing issues first, then use the [issue for
 See the [README](README.md#setup-from-source-develop--contribute) for full setup instructions.
 
 ```bash
-git clone https://github.com/stickerdaniel/linkedin-mcp-server
-cd linkedin-mcp-server
-uv sync                                    # Install dependencies
-uv sync --group dev                        # Install dev dependencies
+git clone https://github.com/alexeynesteruk/linkedin-mcp.git
+cd linkedin-mcp
+uv sync --locked --group dev                        # Install dev dependencies
 uv run pre-commit install                  # Set up pre-commit hooks
 uv run patchright install chromium         # Install browser
 uv run pytest --cov                        # Run tests with coverage
 ```
+
+On Debian ARM64, install `libatomic1` before the first Patchright command. Run `uv run --locked python -m patchright --version` to confirm the driver starts. The release workflow tests also require `jq`.
 
 ## Architecture: One Section = One Navigation
 
