@@ -4844,7 +4844,11 @@ class TestAForwardedCallThroughTheRealOwner:
                 listed = await call_next(context)
                 # Recorded once the listing has completed, not when it began.
                 listings.append(
-                    {"method": headers.get("mcp-method"), "while_held": while_held}
+                    {
+                        "method": headers.get("mcp-method"),
+                        "call": headers.get(CALL_HEADER),
+                        "while_held": while_held,
+                    }
                 )
                 return listed
 
@@ -4991,9 +4995,7 @@ class TestAForwardedCallThroughTheRealOwner:
                 assert not second.done(), _outcome(second)
                 assert get_liveness().calls_in_flight() == 2
                 assert [body["value"] for body in owner.bodies] == ["first"]
-                assert {"method": "tools/call", "while_held": True} in (
-                    owner.listings
-                ), owner.listings
+                listings_before_release = owner.listings.copy()
                 owner.release.set()
                 answers = await asyncio.wait_for(asyncio.gather(first, second), 10)
 
@@ -5029,6 +5031,11 @@ class TestAForwardedCallThroughTheRealOwner:
         assert first_call != second_call
         assert first_call == owner.preflights[0]
         assert second_call in owner.preflights
+        assert {
+            "method": "tools/list",
+            "call": second_call,
+            "while_held": True,
+        } in listings_before_release, listings_before_release
         assert (first_call, first_call, True) in owner.leaving, owner.leaving
         assert (second_call, second_call, True) in owner.leaving, owner.leaving
         assert refused.is_error is True
