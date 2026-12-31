@@ -1,4 +1,4 @@
-"""Browser-DOM tests for the raw content read in ``scraping/content.py``.
+"""Browser-DOM tests for the raw content read in ``linkedin/content.py``.
 
 The unit suite mocks ``page.evaluate``, so the reader's JavaScript never runs
 there: root selection, the anchor filter, href resolution and the heading walk
@@ -18,8 +18,8 @@ from typing import Any
 import pytest
 from patchright.async_api import async_playwright
 
-from linkedin_mcp_server.scraping.content import PageContentReader
-from linkedin_mcp_server.scraping.session import ScrapingSession
+from linkedin_mcp_server.linkedin.content import PageContentReader
+from linkedin_mcp_server.linkedin.session import PageSession
 
 #: CI uses ``--dist loadgroup``. Keep every test that launches Chromium on one
 #: worker so browser startups cannot compete with the DOM cases' wall-clock
@@ -71,7 +71,7 @@ async def read(page: Any, html: str, selectors: list[str]) -> dict[str, Any]:
         lambda route: route.fulfill(content_type="text/html", body=html),
     )
     await page.goto(BASE_URL)
-    reader = PageContentReader(ScrapingSession(page))
+    reader = PageContentReader(PageSession(page))
     return await reader._extract_root_content(selectors)
 
 
@@ -225,31 +225,3 @@ class TestHeadingAttributionAgainstRealDom:
         result = await read(dom_page, sibling_document(3), ["main"])
 
         assert [reference["heading"] for reference in result["references"]] == [""]
-
-
-async def test_visible_cards_keep_their_own_identity_and_exclude_drafts(dom_page):
-    await dom_page.set_content("""
-    <main>
-    <article data-urn="urn:li:activity:123456789012">
-      Alpha <a href="/feed/update/urn:li:share:100000000000/">link in body</a>
-    </article>
-    <article><header><a href="https://www.linkedin.com/feed/update/urn:li:share:123456789013/"><time>2d</time></a></header>Beta</article>
-    <article data-id="urn:li:activity:123456789014"><article>Nested post</article></article>
-    <article data-id="urn:li:activity:123456789015"><div contenteditable="true">Draft</div></article>
-    <article hidden>Invisible</article>
-    <div role="listitem" componentkey="update-card-focusexample-post-card-000000000001FeedType_HOME">Gamma</div>
-    </main>
-    """)
-    reader = PageContentReader(ScrapingSession(dom_page))
-    assert "cards" not in await reader._extract_root_content(["main"])
-    raw = await reader._extract_root_content(["main"], post_cards=True)
-    first, second, last = raw["cards"]
-    assert first["ids"] == ["urn:li:activity:123456789012"]
-    assert second["ids"] == [
-        "https://www.linkedin.com/feed/update/urn:li:share:123456789013/"
-    ]
-    assert last == {
-        "excerpt": "Gamma",
-        "ids": [],
-        "keys": ["example-post-card-000000000001"],
-    }

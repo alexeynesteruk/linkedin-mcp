@@ -1,4 +1,4 @@
-"""Utility functions for scraping operations."""
+"""Utility functions for page-reading operations."""
 
 import asyncio
 import logging
@@ -9,8 +9,8 @@ import anyio
 from patchright.async_api import (
     JSHandle,
     Page,
-    TimeoutError as PlaywrightTimeoutError,
 )
+from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from linkedin_mcp_server.account_safety import guarded, stop_on_warning
 
@@ -129,7 +129,10 @@ _RAIL_PICK_JS = r"""
 # pick. Measuring whichever candidate wins instead compares one container's
 # height against another's: a taller tied container appearing mid-wait then
 # reads as a batch, which spends one of `maxScrolls` and can end the page with
-# the batch still in flight. Only the node itself identifies it.
+# the batch still in flight. Only the node itself identifies it. Its position
+# does not: wrapping the rail, or inserting a tied sibling before it, puts
+# another container where the rail was. A rail a re-render detached is
+# replaced by a fresh pick, which is what adopting a replacement always did.
 _RAIL_STEP_JS = (
     r"""(opts) => {
             const {selector, scroll, holder} = opts;
@@ -145,16 +148,28 @@ _RAIL_STEP_JS = (
                 if (!picked || node.contains(picked)) picked = node;
             }
             if (!picked) return {status: 'no-container'};
+            // `tied` holds attached nodes only, so a rail a re-render
+            // detached falls back to the pick here.
             const kept = holder.rail;
             const rail = kept && tied.includes(kept) ? kept : picked;
             holder.rail = rail;
 
+            // Measured before the scroll, so the batch it asks for reads as
+            // growth against this step.
             const measured = {
                 status: 'ok',
                 cards: idsIn(rail),
                 height: rail.scrollHeight,
             };
             if (scroll) {
+                // Only the tied candidates nested with the pick. Two tied
+                // siblings are the live shape, rail and detail pane, and
+                // scrolling the pane loads its similar-jobs module into the
+                // document, where the caller reads those ids as search
+                // results. Measured on a 6-to-6 tie: the pane reached 31 ids
+                // and the search returned 37, of which 31 were not results,
+                // while the rail stayed at 6 because growth was then read
+                // off the pane instead.
                 for (const node of tied) {
                     if (node === picked
                         || node.contains(picked) || picked.contains(node)) {
@@ -166,11 +181,21 @@ _RAIL_STEP_JS = (
         }"""
 )
 
+# How long a cancelled call waits for a scroll step it has already sent. A
+# renderer busy with a long task holds the step in its queue, and a cancel does
+# not take it back out: measured behind a 1s task, the rail scrolled about
+# 0.9s after the cancel had released the page to the next call. The wait is
+# bounded so that a page that never answers cannot hold the page lock forever.
 _SENT_SCROLL_GRACE = 5.0
 
 
 async def _rail_step(page: Page, holder: JSHandle, *, scroll: bool) -> dict[str, Any]:
-    """Measure the rail, scrolling it afterwards when ``scroll`` is set."""
+    """Measure the rail, scrolling it afterwards when ``scroll`` is set.
+
+    A step that only measures writes nothing, so a cancel may abandon it. A
+    step that scrolls is waited for: until it has run, the page may still move
+    after this call has given it up.
+    """
     step = asyncio.ensure_future(
         page.evaluate(
             _RAIL_STEP_JS,
@@ -187,7 +212,14 @@ async def _rail_step(page: Page, holder: JSHandle, *, scroll: bool) -> dict[str,
 
 
 async def _let_the_scroll_land(step: asyncio.Future[Any]) -> None:
-    """Wait, within the grace period, for a sent scroll step to finish."""
+    """Wait, within the grace period, for a sent scroll step to finish.
+
+    Shielded from AnyIO as well as from asyncio: a tool timeout is an AnyIO
+    cancel scope, which cancels the task again on every pass of the event loop
+    and would end a plain wait at once. A second native cancel does not end it
+    either; only the step or the grace period does, and the caller re-raises
+    the cancel it is already handling.
+    """
     until = time.monotonic() + _SENT_SCROLL_GRACE
     with anyio.CancelScope(shield=True):
         while not step.done() and time.monotonic() < until:
@@ -196,6 +228,11 @@ async def _let_the_scroll_land(step: asyncio.Future[Any]) -> None:
             except asyncio.CancelledError:
                 continue
     if not step.done():
+        # The one residual: past the grace the step is let go, and if the
+        # renderer comes back later it still runs. That is at most one late
+        # scroll, and only after a stall longer than the grace. Holding the
+        # page lock without a limit or tearing the page down would close it,
+        # and both cost more than the scroll does.
         logger.warning(
             "A cancelled sidebar scroll did not finish within %.0fs and may "
             "still move the page",
@@ -203,15 +240,25 @@ async def _let_the_scroll_land(step: asyncio.Future[Any]) -> None:
         )
         step.cancel()
     elif not step.cancelled():
+        # Retrieved so asyncio does not report it; the cancel is what the
+        # caller propagates, whatever the step raised.
         step.exception()
 
 
+# How long the end of a scroll waits to let go of the rail it held. Bounded
+# for the same reason as `_SENT_SCROLL_GRACE`; a handle left behind holds one
+# node until the next navigation and nothing else.
 _RELEASE_GRACE = 1.0
+
 _NEW_HOLDER_JS = "() => ({rail: null})"
 
 
 async def _release(holder: JSHandle) -> None:
-    """Dispose of the rail handle, also when the call was cancelled."""
+    """Dispose of the rail handle, also when the call was cancelled.
+
+    Shielded from AnyIO for the reason `_let_the_scroll_land` is; disposing
+    writes nothing to the page, so failing to is only logged.
+    """
     release = asyncio.ensure_future(holder.dispose())
     with anyio.CancelScope(shield=True):
         try:
@@ -223,6 +270,8 @@ async def _release(holder: JSHandle) -> None:
                 logger.debug(
                     "Releasing the rail handle failed: %s", release.exception()
                 )
+    # A deadline that expired inside the shield is delivered here, so a caller
+    # that returns right after the scroll does not report success past it.
     await anyio.lowlevel.checkpoint()
 
 
@@ -412,21 +461,34 @@ async def scroll_job_sidebar(
         return False
 
     try:
+        # Never zero: Patchright reads a zero timeout as no timeout at all
+        # ("Pass `0` to disable timeout", `wait_for_selector` in the installed
+        # 1.64.4 API), so a spent budget would wait on a page with no job card
+        # until the tool is cancelled and every page gathered so far is thrown
+        # away with it. A sub-millisecond deadline truncates to zero the same
+        # way, which the guard above does not catch.
         await page.wait_for_selector(
             _JOB_CARD_SELECTOR, timeout=max(1, min(5000, int(deadline * 1000)))
         )
     except PlaywrightTimeoutError:
         logger.debug("No job card links found, skipping sidebar scroll")
         return False
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("Job sidebar scroll failed, page may be short: %s", exc)
         return True
 
+    # The wait above is part of the deadline, not extra time on top of it. A
+    # slow link can spend it down to nothing before the first card appears, and
+    # the caller sized this deadline to fit a whole search inside one tool call.
     hard_deadline = started + deadline
     if time.monotonic() >= hard_deadline:
         logger.debug("Deadline spent waiting for the first job card, skipping scroll")
         return False
 
+    # Every wait is a sleep here and every look at the page is one synchronous
+    # step, so a cancel lands between steps and the next one is never sent.
+    # Moving a wait back into the page puts a loop there that outlives the
+    # cancel; see `_RAIL_STEP_JS`.
     holder: JSHandle | None = None
     try:
         holder = await page.evaluate_handle(_NEW_HOLDER_JS)
@@ -446,8 +508,20 @@ async def scroll_job_sidebar(
                 await asyncio.sleep(poll_interval)
                 now = await _rail_step(page, holder, scroll=False)
                 if now.get("status") != "ok":
+                    # A re-render can leave no rail for a moment. That is not
+                    # growth, and the next step picks whatever replaced it.
                     continue
                 latest = now
+                # Growth is a larger id count or a taller rail, measured on
+                # the rail the last step held while it still ties. A rail a
+                # re-render replaced is measured in its successor, and
+                # adopting that successor is not growth by itself: a
+                # framework that re-renders the same cards would otherwise
+                # spend one of `max_scrolls` per render and end the page
+                # while the batch it waited for is in flight.
+                # A virtualized rail that swapped its ids while holding both
+                # steady would read as exhausted here; LinkedIn has not been
+                # observed doing that, and no sample pins it either way.
                 if now["cards"] > before["cards"] or now["height"] > before["height"]:
                     return True
             return False
@@ -474,6 +548,8 @@ async def scroll_job_sidebar(
                 before = latest
             grew = await grew_since(before, budget)
             if not grew:
+                # One confirmation round at the full budget: a batch slower
+                # than the shrunken budget is not an empty rail.
                 await _rail_step(page, holder, scroll=True)
                 grew = await grew_since(before, settle_timeout)
             if not grew:
@@ -483,10 +559,13 @@ async def scroll_job_sidebar(
             took = time.monotonic() - round_started
             budget = min(settle_timeout, max(min_budget, took * 3))
             scrolls += 1
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
+        # Scrolling is best effort: a navigation or a destroyed context during
+        # a step must not discard the page the caller is about to read.
         logger.warning("Job sidebar scroll failed, page may be short: %s", exc)
         return True
     finally:
+        # Also on a cancel, after any scroll it interrupted has landed.
         if holder is not None:
             await _release(holder)
 
@@ -525,7 +604,7 @@ async def handle_modal_close(page: Page) -> bool:
         pass
     except (OffLinkedInLandingError, RateLimitError):
         raise
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.debug("Error closing modal: %s", e)
 
     return False

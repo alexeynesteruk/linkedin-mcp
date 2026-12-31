@@ -831,9 +831,9 @@ class TestWindowsAcl:
     def test_a_directory_grants_only_this_account(self, tmp_path: Path):
         from linkedin_mcp_server.windows_acl import (
             CONTAINER_INHERITANCE,
+            _sid_to_string,
             current_user_sid,
             describe_dacl,
-            _sid_to_string,
         )
 
         target = tmp_path / "daemon"
@@ -857,11 +857,11 @@ class TestWindowsAcl:
     def test_a_directory_can_be_private_from_creation(self, tmp_path: Path):
         from linkedin_mcp_server.windows_acl import (
             CONTAINER_INHERITANCE,
-            create_owner_only_directory,
+            _sid_to_string,
             close_directory_pin,
+            create_owner_only_directory,
             current_user_sid,
             describe_dacl,
-            _sid_to_string,
         )
 
         parent = tmp_path / "temporary"
@@ -1320,9 +1320,9 @@ class TestWindowsAcl:
         # The entry is created by this account and remains owned by it. Hardening
         # refuses foreign content instead of laundering its ownership.
         from linkedin_mcp_server.windows_acl import (
+            _sid_to_string,
             current_user_sid,
             read_owner,
-            _sid_to_string,
         )
 
         target = tmp_path / "daemon"

@@ -1,5 +1,5 @@
 """
-Patchright browser management for LinkedIn scraping.
+Patchright browser management for reading LinkedIn.
 
 Provides async browser lifecycle management using BrowserManager with persistent
 context. Implements a singleton pattern for browser reuse across tool calls with
@@ -10,12 +10,19 @@ import asyncio
 import logging
 import os
 import time
-from pathlib import Path
 from collections.abc import Callable, Coroutine, Mapping, Sequence
+from pathlib import Path
 from typing import Any, TypeVar
 
 from linkedin_mcp_server import account_safety
-from linkedin_mcp_server.common_utils import harden_linkedin_tree, secure_mkdir
+from linkedin_mcp_server.browser_launch import build_launch_options, describe_launch
+from linkedin_mcp_server.common_utils import (
+    harden_linkedin_tree,
+    secure_mkdir,
+    utcnow_iso,
+)
+from linkedin_mcp_server.config import get_config
+from linkedin_mcp_server.config.schema import configured_cdp_url
 from linkedin_mcp_server.core import (
     AuthenticationError,
     BrowserManager,
@@ -31,18 +38,13 @@ from linkedin_mcp_server.core import (
     proxy_hint,
     raise_if_off_linkedin,
     raise_if_proxy_configured,
-    redact_proxy_credentials,
     raise_if_proxy_error,
+    redact_proxy_credentials,
     resolve_remember_me_prompt,
     wait_for_remembered_sign_in,
 )
 from linkedin_mcp_server.core.browser_loss import browser_loss_in
-
-
-from linkedin_mcp_server.browser_launch import build_launch_options, describe_launch
-from linkedin_mcp_server.common_utils import utcnow_iso
-from linkedin_mcp_server.config import get_config
-from linkedin_mcp_server.config.schema import configured_cdp_url
+from linkedin_mcp_server.core.exceptions import AccountRestrictedError, RateLimitError
 from linkedin_mcp_server.debug_trace import record_page_trace
 from linkedin_mcp_server.debug_utils import stabilize_navigation
 from linkedin_mcp_server.exceptions import (
@@ -52,7 +54,7 @@ from linkedin_mcp_server.exceptions import (
     ProfileRootRefusedError,
 )
 from linkedin_mcp_server.process_tree import (
-    release_browser_guardian,
+    BrowserGuardian,
     start_browser_guardian,
 )
 from linkedin_mcp_server.profile_lease import ProfileLease, get_profile_lease
@@ -65,11 +67,11 @@ from linkedin_mcp_server.session_state import (
     load_runtime_state,
     load_source_state,
     portable_cookie_path,
-    profile_exists as session_profile_exists,
     runtime_profile_dir,
     runtime_storage_state_path,
     write_runtime_state,
 )
+from linkedin_mcp_server.session_state import profile_exists as session_profile_exists
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +103,9 @@ _browser_create_lock = asyncio.Lock()
 # walking that registry, and an instance built outside it would silently keep a
 # parent's kernel lock alive in a child.
 _browser_lease: ProfileLease | None = None
+# The serving browser's own crash guardian, holding the source lease. A pending
+# login in this process has its own, so releasing one never frees the other.
+_browser_guardian: BrowserGuardian | None = None
 # Monotonic timestamp of the last completed tool call, for the idle timer.
 _last_activity: float | None = None
 # Tool calls currently driving the browser. The background handoff poll must not
@@ -150,47 +155,11 @@ def experimental_persist_derived_runtime() -> bool:
 def _apply_browser_settings(browser: BrowserManager) -> None:
     """Apply settings to an authenticated browser."""
     config = get_config()
+    # On the context too: tool calls replace the page after each call
+    # (``renew_page``), and a new page takes its default from the context.
+    if not configured_cdp_url(config.browser):
+        browser.context.set_default_timeout(config.browser.default_timeout)
     browser.page.set_default_timeout(config.browser.default_timeout)
-
-
-async def _log_feed_failure_context(
-    browser: BrowserManager,
-    reason: str,
-) -> None:
-    """Log the page state when /feed/ validation fails.
-
-    *reason* must already be redacted. The exception itself is deliberately not
-    logged: a driver error can quote the proxy URL, and this log is what users
-    paste into issue reports.
-    """
-    page = browser.page
-
-    try:
-        title = await page.title()
-    except Exception:
-        title = ""
-
-    try:
-        remember_me = (await page.locator("#rememberme-div").count()) > 0
-    except Exception:
-        remember_me = False
-
-    try:
-        body_text = await page.evaluate("() => document.body?.innerText || ''")
-    except Exception:
-        body_text = ""
-
-    if not isinstance(body_text, str):
-        body_text = ""
-
-    logger.warning(
-        "Feed auth check failed on %s: %s title=%r remember_me=%s body_marker=%r",
-        page.url,
-        reason,
-        title,
-        remember_me,
-        " ".join(body_text.split())[:200],
-    )
 
 
 # Chromium's codes for a request that never reached LinkedIn: no DNS answer,
@@ -294,17 +263,19 @@ async def _feed_auth_succeeds(
                 "feed-auth-barrier",
                 extra={"barrier": barrier},
             )
-            await _log_feed_failure_context(browser, barrier)
+            logger.warning("Feed authentication stopped at a login barrier")
             return False
+        if account_safety.guarded():
+            await detect_rate_limit(browser.page)
         return True
-    except OffLinkedInLandingError:
+    except (AccountRestrictedError, RateLimitError, OffLinkedInLandingError):
         # Also the recursive retries' refusal, which runs inside this try.
         raise
     except NetworkError:
         # A nested retry that already decided the session must be kept
         # raises through this try; swallowing it would retire the profile.
         raise
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         # Before anything else: a proxy fault is not a dead session. Returning
         # False here would have the caller retire a valid profile and tell the
         # user to log in again, which cannot fix an unreachable proxy. Checked
@@ -347,7 +318,13 @@ async def _feed_auth_succeeds(
         # Redacted, and without exc_info: driver errors can quote the proxy URL,
         # and both destinations here outlive the call -- the trace is written to
         # disk and the log is what users paste into issue reports.
-        await _log_feed_failure_context(browser, detail)
+        logger.warning("Feed validation failed (%s)", type(exc).__name__)
+        if (
+            barrier is None
+            and account_safety.guarded()
+            and is_linkedin_landing(browser.page.url)
+        ):
+            await detect_rate_limit(browser.page)
         if barrier is None:
             # Nothing loaded and no barrier, so nothing proves the session is
             # dead -- and with a proxy in front, the most likely cause is the
@@ -377,7 +354,7 @@ async def _feed_auth_succeeds(
             if _is_navigation_timeout(exc):
                 raise NetworkError(
                     "LinkedIn did not finish loading the feed in time, so the "
-                    "stored session was not checked and has been kept. Retry."
+                    "stored session was not changed. Retry."
                 ) from None
         return False
 
@@ -783,7 +760,12 @@ async def get_or_create_browser(
                 "starting a fresh one on the saved profile",
                 reason,
             )
-            await _run_deferring_cancels(_close_browser_locked())
+            try:
+                await _run_deferring_cancels(_close_browser_locked())
+            except Exception as exc:
+                raise BrowserShutdownUnconfirmedError(
+                    "Could not confirm the previous browser stopped. Restart the server."
+                ) from exc
         return await _create_browser()
 
 
@@ -846,14 +828,23 @@ async def _reset_a_lost_browser(
 
 async def _create_browser() -> BrowserManager:
     """Create and initialize the singleton (caller holds _browser_create_lock)."""
-    global _browser, _browser_cookie_export_path, _browser_lease
+    global _browser, _browser_cookie_export_path, _browser_lease, _browser_guardian
 
     lease = get_profile_lease()
 
     # A previous close could not confirm Chromium had exited, so it may still be
     # running on this profile. Launching a second one now is exactly the
     # corruption this module exists to prevent, and the operator has to clear it.
-    if lease.browser_open:
+    #
+    # Both halves, because they answer about different profiles. The marker is
+    # read from the lease the path resolves to *now*; a lease this module kept
+    # from an unconfirmed close belongs to the path it resolved to *then*. After
+    # the profile root is retargeted, the first says B is free while the second
+    # still holds A with a Chromium that may be running on it, and creating on B
+    # would leave two marked leases and a later confirmed close on B clearing A
+    # without ever draining it. `close_unusable_browser` reads its verdict from
+    # `_browser_lease` and depends on that never happening.
+    if lease.browser_open or _browser_lease is not None:
         raise BrowserBusyError(
             "A previous browser on this profile did not shut down cleanly and "
             "may still be running. Restart the server to recover."
@@ -869,7 +860,7 @@ async def _create_browser() -> BrowserManager:
         took_lease = True
 
     try:
-        start_browser_guardian(lease.guardian_fd())
+        _browser_guardian = start_browser_guardian(lease.guardian_fd())
         browser = await _create_browser_locked()
     except BrowserShutdownUnconfirmedError:
         # A browser from this attempt may still be running on the profile. Keep
@@ -943,6 +934,7 @@ async def _attach_shared_chrome(cdp_url: str) -> BrowserManager:
         if not await _feed_auth_succeeds(browser):
             raise AuthenticationError(cdp_login_required_message(cdp_url))
         browser.is_authenticated = True
+        _apply_browser_settings(browser)
         return browser
     except BaseException as exc:
         closed, _ = await _close_holding_back_cancels(browser)
@@ -962,7 +954,6 @@ async def _create_browser_locked() -> BrowserManager:
     cdp_url = configured_cdp_url(get_config().browser)
     if cdp_url:
         browser = await _attach_shared_chrome(cdp_url)
-        _apply_browser_settings(browser)
         _browser = browser
         # The session lives in the attached Chrome. Do not copy its cookies
         # into the local Patchright profile.
@@ -1096,6 +1087,14 @@ async def _create_browser_locked() -> BrowserManager:
     return _browser
 
 
+def release_browser_guardian() -> None:
+    """Release the serving browser's crash guardian, if it has one."""
+    global _browser_guardian
+    guardian, _browser_guardian = _browser_guardian, None
+    if guardian is not None:
+        guardian.release()
+
+
 async def close_browser() -> None:
     """Close the browser, releasing the profile once Chromium is confirmed gone.
 
@@ -1217,6 +1216,33 @@ async def _close_browser_locked() -> None:
     logger.info("Browser closed")
 
 
+async def close_unusable_browser(manager: BrowserManager) -> bool | None:
+    """Close *manager* if it is still the cached browser, and say how it ended.
+
+    For a tool call that found its browser dead. The identity is checked under
+    the lifecycle lock, so a manager another closer already retired, or one
+    created since, is never closed from here.
+
+    * ``None``: *manager* is no longer cached, so nothing was closed. This does
+      not say how the other close ended.
+    * ``True``: closed and Chromium proven gone. The browser's reference to the
+      profile is released; a reference the caller's middleware holds can still
+      keep the lease until that call unwinds.
+    * ``False``: closed but not proven gone. The lease is kept, as any close
+      keeps it, and settlement has asked a shared owner to stand down.
+
+    The verdict is ``_browser_lease`` read before the lock is released, not a
+    lookup by path: settlement clears it only on a proven drain, and a lookup
+    answers for whatever the profile root resolves to by then. Cancellation and
+    an exception escaping the teardown behave exactly as in ``close_browser``.
+    """
+    async with _browser_lifecycle_lock:
+        if _browser is not manager:
+            return None
+        await _run_deferring_cancels(_close_browser_locked())
+        return _browser_lease is None
+
+
 def get_profile_dir() -> Path:
     """Get the resolved profile directory from config."""
     return get_source_profile_dir()
@@ -1242,7 +1268,7 @@ async def validate_session() -> bool:
     """
     Check whether startup authentication has already succeeded for this browser.
 
-    Mid-session expiry is detected during real LinkedIn navigations and scraper
+    Mid-session expiry is detected during real LinkedIn navigations and page-read
     auth checks rather than via a fresh login probe on every tool call.
 
     Returns:
@@ -1289,6 +1315,7 @@ def browser_activity() -> dict[str, Any]:
     idle = None if _last_activity is None else time.monotonic() - _last_activity
     return {
         "manager_present": _browser is not None,
+        "page_crashed": _browser.page_crashed if _browser is not None else None,
         "page_lost": (
             _browser.lost_reason() is not None if _browser is not None else None
         ),
@@ -1303,6 +1330,49 @@ def note_call_started() -> None:
     """Record that a tool call is now driving the browser."""
     global _calls_in_flight
     _calls_in_flight += 1
+
+
+#: The whole renewal, both tabs included. ``renew_page`` bounds the old tab's
+#: close itself; this also bounds opening the new one on a wedged browser.
+_RENEW_TAB_TIMEOUT_SECONDS = 20.0
+
+
+async def renew_tab_after_call() -> asyncio.CancelledError | None:
+    """Give the next tool call a fresh tab, so no renderer outlives one call.
+
+    Called by the tool middleware while the call still counts as in flight,
+    so the idle and handoff closes cannot run beside it, and under the
+    lifecycle lock, so no other close or launch can either. A browser that is
+    gone or crashed is left alone: the next call's own checks replace it.
+
+    A cancel is held back until the renewal ends, because the caller runs this
+    in a ``finally`` that still has the lease to release. The first one is
+    returned, not a flag: the caller raises that same exception once the
+    lease is settled, so a request's cancel scope still recognises it as its
+    own. Never raises otherwise; a renewal that fails leaves the old tab in
+    place.
+    """
+
+    async def renew() -> None:
+        async with _browser_lifecycle_lock:
+            browser = _browser
+            if browser is None or browser.page_crashed:
+                return
+            try:
+                await asyncio.wait_for(
+                    browser.renew_page(), timeout=_RENEW_TAB_TIMEOUT_SECONDS
+                )
+            except Exception:
+                logger.warning("Could not renew the browser tab", exc_info=True)
+
+    renewal = asyncio.ensure_future(renew())
+    cancel: asyncio.CancelledError | None = None
+    while not renewal.done():
+        try:
+            await asyncio.shield(renewal)
+        except asyncio.CancelledError as exc:
+            cancel = cancel or exc
+    return cancel
 
 
 def note_activity() -> None:
@@ -1482,11 +1552,12 @@ def reset_browser_for_testing() -> None:
     well would drop one the test never took, and the next test would find a lease
     that reports itself free while the kernel lock is still open.
     """
-    global _browser, _browser_cookie_export_path, _headless
+    global _browser, _browser_cookie_export_path, _headless, _browser_guardian
     global _browser_lease, _last_activity, _calls_in_flight
     _browser = None
     _browser_cookie_export_path = None
     _headless = True
     _browser_lease = None
+    _browser_guardian = None
     _last_activity = None
     _calls_in_flight = 0

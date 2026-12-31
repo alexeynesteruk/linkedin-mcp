@@ -7,16 +7,16 @@ Handles LinkedIn session management with persistent browser profile.
 import logging
 from pathlib import Path
 
+from linkedin_mcp_server.exceptions import CredentialsNotFoundError
 from linkedin_mcp_server.session_state import (
     AuthStateIdentity,
-    clear_auth_state as clear_all_auth_state,
     get_source_profile_dir,
+    load_source_state,
     portable_cookie_path,
     profile_exists,
     source_state_path,
-    load_source_state,
 )
-from linkedin_mcp_server.exceptions import CredentialsNotFoundError
+from linkedin_mcp_server.session_state import clear_auth_state as clear_all_auth_state
 
 logger = logging.getLogger(__name__)
 

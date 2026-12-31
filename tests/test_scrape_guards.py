@@ -7,8 +7,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from mcp.types import TextContent
 from fastmcp import FastMCP
+from mcp.types import TextContent
 
 from linkedin_mcp_server.scrape_guards import (
     EMPTY_IS_AN_ANSWER,
@@ -221,7 +221,7 @@ class TestRegistration:
 
     async def test_the_real_get_feed_tool_is_annotated_end_to_end(self):
         """Through the registered tool, not a stand-in: empty feed text."""
-        from linkedin_mcp_server.scraping.contracts import ExtractedSection
+        from linkedin_mcp_server.linkedin.contracts import ExtractedSection
 
         extractor = MagicMock()
         extractor.extract_feed = AsyncMock(

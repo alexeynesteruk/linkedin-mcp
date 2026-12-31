@@ -1,31 +1,5 @@
 [
   {
-    "name": "archive_conversation",
-    "title": "Archive Conversation",
-    "description": "Archive one LinkedIn messaging thread, InMail included, by thread ID.\n\nOpens the thread, which marks it read, and chooses Archive from its\noptions menu. A thread LinkedIn already files as archived is left\nalone and reported already_archived, so a repeated call clicks\nnothing. The change is confirmed by loading the thread again.\nReversible on LinkedIn; a new message moves the thread back to the\ninbox. The folder is read from the conversation payload the page\nalready loaded, not by calling a private API.",
-    "inputSchema": {
-      "properties": {
-        "thread_id": {
-          "type": "string",
-          "description": "LinkedIn messaging thread ID, as get_inbox,\nsearch_conversations or get_conversation return it"
-        }
-      },
-      "required": [
-        "thread_id"
-      ],
-      "type": "object",
-      "additionalProperties": false
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "idempotentHint": true,
-      "openWorldHint": true
-    },
     "_meta": {
       "fastmcp": {
         "tags": [
@@ -33,45 +7,35 @@
           "messaging"
         ]
       }
-    }
-  },
-  {
-    "name": "archive_job",
-    "title": "Archive Job",
-    "description": "Move a job to the archived tab of LinkedIn's job tracker.",
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Archive one LinkedIn messaging thread, InMail included, by thread ID.\n\nOpens the thread, which marks it read, and chooses Archive from its\noptions menu. A thread LinkedIn already files as archived is left\nalone and reported already_archived, so a repeated call clicks\nnothing. The change is confirmed by loading the thread again.\nReversible on LinkedIn; a new message moves the thread back to the\ninbox. The folder is read from the conversation payload the page\nalready loaded, not by calling a private API.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
-        "job_id": {
-          "type": "string",
-          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")"
-        },
-        "stage": {
-          "default": "applied",
-          "enum": [
-            "saved",
-            "in_progress",
-            "applied"
-          ],
-          "type": "string",
-          "description": "Tracker tab the job is in now: applied (default), saved or\nin_progress."
+        "thread_id": {
+          "description": "LinkedIn messaging thread ID, as get_inbox,\nsearch_conversations or get_conversation return it",
+          "type": "string"
         }
       },
       "required": [
-        "job_id"
+        "thread_id"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "archive_conversation",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "idempotentHint": true,
-      "openWorldHint": true
-    },
+    "title": "Archive Conversation"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
@@ -79,41 +43,88 @@
           "scraping"
         ]
       }
-    }
-  },
-  {
-    "name": "close_session",
-    "title": "Close Session",
-    "description": "Close the current browser session and clean up resources.",
-    "inputSchema": {
-      "properties": {},
-      "type": "object",
-      "additionalProperties": false
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
     },
     "annotations": {
-      "destructiveHint": true
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": false
     },
+    "description": "Move a job to the archived tab of LinkedIn's job tracker.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "job_id": {
+          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")",
+          "type": "string"
+        },
+        "stage": {
+          "default": "applied",
+          "description": "Tracker tab the job is in now: applied (default), saved or\nin_progress.",
+          "enum": [
+            "saved",
+            "in_progress",
+            "applied"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "type": "object"
+    },
+    "name": "archive_job",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Archive Job"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
           "session"
         ]
       }
-    }
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "description": "Close the current browser session and clean up resources.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "close_session",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Close Session"
   },
   {
-    "name": "connect_with_person",
-    "title": "Connect With Person",
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "actions",
+          "person"
+        ]
+      }
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "openWorldHint": true
+    },
     "description": "Send a LinkedIn connection request or accept an incoming one.\n\nThe tool is annotated with destructiveHint so MCP clients will\nprompt for user confirmation before execution.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
         "linkedin_username": {
-          "type": "string",
-          "description": "LinkedIn username (e.g., \"stickerdaniel\", \"williamhgates\"). A full profile URL is accepted too and is reduced to the username."
+          "description": "LinkedIn username (e.g., \"stickerdaniel\", \"williamhgates\"). A full profile URL is accepted too and is reduced to the username.",
+          "type": "string"
         },
         "note": {
           "anyOf": [
@@ -131,53 +142,16 @@
       "required": [
         "linkedin_username"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "connect_with_person",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "destructiveHint": true,
-      "openWorldHint": true
-    },
-    "_meta": {
-      "fastmcp": {
-        "tags": [
-          "actions",
-          "person"
-        ]
-      }
-    }
+    "title": "Connect With Person"
   },
   {
-    "name": "dismiss_job",
-    "title": "Dismiss Job",
-    "description": "Dismiss a job from LinkedIn job search so later searches never show it.\n\nIrreversible: LinkedIn offers no undo after a reload.",
-    "inputSchema": {
-      "properties": {
-        "job_id": {
-          "type": "string",
-          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")"
-        }
-      },
-      "required": [
-        "job_id"
-      ],
-      "type": "object",
-      "additionalProperties": false
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": true,
-      "idempotentHint": true,
-      "openWorldHint": true
-    },
     "_meta": {
       "fastmcp": {
         "tags": [
@@ -185,17 +159,54 @@
           "scraping"
         ]
       }
-    }
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Dismiss a job from LinkedIn job search so later searches never show it.\n\nIrreversible: LinkedIn offers no undo after a reload.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "job_id": {
+          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "type": "object"
+    },
+    "name": "dismiss_job",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Dismiss Job"
   },
   {
-    "name": "get_company_employees",
-    "title": "Get Company Employees",
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "company",
+          "scraping"
+        ]
+      }
+    },
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
     "description": "Disabled by account policy. Do not call or attempt alternative member discovery.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
         "company_name": {
-          "type": "string",
-          "description": "LinkedIn company URL slug (e.g., \"docker\", \"anthropicresearch\", \"microsoft\"). A full company URL is accepted too and is reduced to the slug."
+          "description": "LinkedIn company URL slug (e.g., \"docker\", \"anthropicresearch\", \"microsoft\"). A full company URL is accepted too and is reduced to the slug.",
+          "type": "string"
         },
         "keywords": {
           "anyOf": [
@@ -227,17 +238,16 @@
       "required": [
         "company_name"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "get_company_employees",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
+    "title": "Get Company Employees"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
@@ -245,17 +255,18 @@
           "scraping"
         ]
       }
-    }
-  },
-  {
-    "name": "get_company_posts",
-    "title": "Get Company Posts",
+    },
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
     "description": "Get recent posts from a company's LinkedIn feed.\n\nThe optional posts list pairs visible excerpts with their permalinks.\nUnresolved cards have a null permalink. Never match page-wide links by\nposition or automatically open a result.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
         "company_name": {
-          "type": "string",
-          "description": "LinkedIn company name (e.g., \"docker\", \"anthropic\", \"microsoft\"). A full company URL is accepted too and is reduced to the slug."
+          "description": "LinkedIn company name (e.g., \"docker\", \"anthropic\", \"microsoft\"). A full company URL is accepted too and is reduced to the slug.",
+          "type": "string"
         },
         "max_scrolls": {
           "anyOf": [
@@ -275,17 +286,16 @@
       "required": [
         "company_name"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "get_company_posts",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
+    "title": "Get Company Posts"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
@@ -293,29 +303,18 @@
           "scraping"
         ]
       }
-    }
-  },
-  {
-    "name": "get_company_profile",
-    "title": "Get Company Profile",
+    },
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
     "description": "Get a specific company's LinkedIn profile.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
         "company_name": {
-          "type": "string",
-          "description": "LinkedIn company name (e.g., \"docker\", \"anthropic\", \"microsoft\"). A full company URL is accepted too and is reduced to the slug."
-        },
-        "sections": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Comma-separated list of extra sections to scrape.\nThe about page is always included.\nAvailable sections: posts, jobs\nExamples: \"posts\", \"posts,jobs\"\nDefault (None) scrapes only the about page."
+          "description": "LinkedIn company name (e.g., \"docker\", \"anthropic\", \"microsoft\"). A full company URL is accepted too and is reduced to the slug.",
+          "type": "string"
         },
         "max_scrolls": {
           "anyOf": [
@@ -330,37 +329,54 @@
           ],
           "default": null,
           "description": "Maximum scroll-to-bottom iterations per section to load\nmore content. Applies to every section in this call. Default\n(None) uses 10 for posts and 5 for the about and jobs pages.\nIncrease to read further back in the posts feed."
+        },
+        "sections": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Comma-separated list of extra sections to scrape.\nThe about page is always included.\nAvailable sections: posts, jobs\nExamples: \"posts\", \"posts,jobs\"\nDefault (None) scrapes only the about page."
         }
       },
       "required": [
         "company_name"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "get_company_profile",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
+    "title": "Get Company Profile"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
-          "company",
+          "messaging",
           "scraping"
         ]
       }
-    }
-  },
-  {
-    "name": "get_conversation",
-    "title": "Get Conversation",
+    },
+    "annotations": {
+      "openWorldHint": true
+    },
     "description": "Read a specific messaging conversation.\n\nProvide either linkedin_username or thread_id to identify the conversation.\n\nWhen looked up by linkedin_username, resolution searches the messaging\ninbox for the participant's display name and click-visits every\nmatching row to capture its thread ID — LinkedIn's sidebar has no\nanchor hrefs or thread-id attributes, so this is the only available\npath. Each visit selects the row in the LinkedIn UI and may mark it\nas read. Pass thread_id directly to skip this enumeration.\n\nUsername resolution scans matching rows from a requested compose page\nfirst. Its indexable sequence ends before the first unresolved click,\nmissing matching click target, or admitted row that fails the existing\nexact display-name check. An index outside that verified prefix is\nrefused with its reason. Search is a fallback only when the inbox scan\nhas no observed matching result and no such barrier; it never\nsubstitutes a result after a stopped or gapped inbox scan. Pass a known\nthread_id to bypass username/index resolution.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
+        "index": {
+          "default": 0,
+          "description": "0-based selector for which thread to open when the\nparticipant has multiple threads (e.g. an organic 1-on-1 plus\nan InMail). Ignored when thread_id is provided. To enumerate\nthread IDs first, call search_conversations.",
+          "minimum": 0,
+          "type": "integer"
+        },
         "linkedin_username": {
           "anyOf": [
             {
@@ -384,60 +400,18 @@
           ],
           "default": null,
           "description": "LinkedIn messaging thread ID"
-        },
-        "index": {
-          "default": 0,
-          "minimum": 0,
-          "type": "integer",
-          "description": "0-based selector for which thread to open when the\nparticipant has multiple threads (e.g. an organic 1-on-1 plus\nan InMail). Ignored when thread_id is provided. To enumerate\nthread IDs first, call search_conversations."
         }
       },
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "get_conversation",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "openWorldHint": true
-    },
-    "_meta": {
-      "fastmcp": {
-        "tags": [
-          "messaging",
-          "scraping"
-        ]
-      }
-    }
+    "title": "Get Conversation"
   },
   {
-    "name": "get_easy_apply_form",
-    "title": "Get Easy Apply Form",
-    "description": "Read the questions of a job posting's Easy Apply form, without answering them.\n\nAvoid jobs with a saved draft you want to keep. Closing the form\ndiscards the draft, including any draft LinkedIn resumes. The tool\nclicks Next only while LinkedIn accepts the prefilled values. It\nnever enters answers or clicks Review or Submit.",
-    "inputSchema": {
-      "properties": {
-        "job_id": {
-          "type": "string",
-          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")"
-        }
-      },
-      "required": [
-        "job_id"
-      ],
-      "type": "object",
-      "additionalProperties": false
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": true,
-      "idempotentHint": false,
-      "openWorldHint": true
-    },
     "_meta": {
       "fastmcp": {
         "tags": [
@@ -445,21 +419,51 @@
           "scraping"
         ]
       }
-    }
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Read the questions of a job posting's Easy Apply form, without answering them.\n\nAvoid jobs with a saved draft you want to keep. Closing the form\ndiscards the draft, including any draft LinkedIn resumes. The tool\nclicks Next only while LinkedIn accepts the prefilled values. It\nnever enters answers or clicks Review or Submit.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "job_id": {
+          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "type": "object"
+    },
+    "name": "get_easy_apply_form",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Get Easy Apply Form"
   },
   {
-    "name": "get_feed",
-    "title": "Get Feed",
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "feed",
+          "scraping"
+        ]
+      }
+    },
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
     "description": "Get posts from the authenticated user's LinkedIn feed.\n\nThe optional posts list pairs visible excerpts with their permalinks.\nUnresolved cards have a null permalink. Never match page-wide links by\nposition or automatically open a result.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
-        "num_posts": {
-          "default": 10,
-          "maximum": 50,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Number of posts to fetch (1-50, default 10).\n       Posts are loaded in batches of ~5 as the page scrolls,\n       so the actual count may slightly exceed the target."
-        },
         "max_scrolls": {
           "anyOf": [
             {
@@ -473,43 +477,43 @@
           ],
           "default": null,
           "description": "Maximum feed scrolls before returning what has loaded\n(1-12). Default (None) uses 12. Each scroll can wait up to\n~12 s for a new batch, so a lower value returns sooner with\nfewer posts."
+        },
+        "num_posts": {
+          "default": 10,
+          "description": "Number of posts to fetch (1-50, default 10).\n       Posts are loaded in batches of ~5 as the page scrolls,\n       so the actual count may slightly exceed the target.",
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
         }
       },
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "get_feed",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
+    "title": "Get Feed"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
-          "feed",
+          "messaging",
           "scraping"
         ]
       }
-    }
-  },
-  {
-    "name": "get_inbox",
-    "title": "Get Inbox",
-    "description": "List recent conversations from the LinkedIn messaging inbox.\n\nThe returned inbox text and result URL come from the ordinary messaging\ninbox. Click-derived conversation references are collected separately\nafter requesting the compose page, which avoided inbox auto-opening on\nthe measured variant. A row contributes a click-derived reference only\nafter its click is followed by an observed different thread path. The\nscan stops at its first unverifiable click. section_errors.inbox\nreports that stop or unavailable scan rows; captured inbox text and\nindependently extracted anchors retain their normal handling. A known\nthread_id can bypass row attribution when calling get_conversation.\nLoad more is clicked until `limit` rows or the list ends; when the\npager remains, section_errors.inbox says the list is incomplete.",
+    },
+    "annotations": {
+      "openWorldHint": true
+    },
+    "description": "List recent conversations from the LinkedIn messaging inbox.\nOpening rows to collect thread links may mark messages as read.\n\nThe returned inbox text and result URL come from the ordinary messaging\ninbox. Click-derived conversation references are collected separately\nafter requesting the compose page, which avoided inbox auto-opening on\nthe measured variant. A row contributes a click-derived reference only\nafter its click is followed by an observed different thread path. The\nscan stops at its first unverifiable click. section_errors.inbox\nreports that stop or unavailable scan rows; captured inbox text and\nindependently extracted anchors retain their normal handling. A known\nthread_id can bypass row attribution when calling get_conversation.\nLoad more is clicked until `limit` rows or the list ends; when the\npager remains, section_errors.inbox says the list is incomplete.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
-        "limit": {
-          "default": 20,
-          "maximum": 50,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Maximum number of conversations to load (1-50, default 20)"
-        },
         "inbox_filter": {
           "default": "none",
+          "description": "Narrow the list to one category: \"none\" (all\nconversations, the default), \"unread\", \"jobs\", \"connections\",\n\"inmail\" or \"starred\". The filter pills are matched by their\nEnglish names. When a pill cannot be activated, the result is\nthe unfiltered inbox text with no click-derived references and\nsection_errors.inbox.error_type \"inbox_filter_failed\".",
           "enum": [
             "none",
             "unread",
@@ -518,55 +522,26 @@
             "inmail",
             "starred"
           ],
-          "type": "string",
-          "description": "Narrow the list to one category: \"none\" (all\nconversations, the default), \"unread\", \"jobs\", \"connections\",\n\"inmail\" or \"starred\". The filter pills are matched by their\nEnglish names. When a pill cannot be activated, the result is\nthe unfiltered inbox text with no click-derived references and\nsection_errors.inbox.error_type \"inbox_filter_failed\"."
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "description": "Maximum number of conversations to load (1-50, default 20)",
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
         }
       },
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "get_inbox",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
-    "_meta": {
-      "fastmcp": {
-        "tags": [
-          "messaging",
-          "scraping"
-        ]
-      }
-    }
+    "title": "Get Inbox"
   },
   {
-    "name": "get_job_apply_url",
-    "title": "Get Job Apply URL",
-    "description": "Get how a job posting takes applications, and the employer's application link.\n\nReads the posting without clicking anything.",
-    "inputSchema": {
-      "properties": {
-        "job_id": {
-          "type": "string",
-          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")"
-        }
-      },
-      "required": [
-        "job_id"
-      ],
-      "type": "object",
-      "additionalProperties": false
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
     "_meta": {
       "fastmcp": {
         "tags": [
@@ -574,17 +549,66 @@
           "scraping"
         ]
       }
-    }
-  },
-  {
-    "name": "get_job_details",
-    "title": "Get Job Details",
-    "description": "Get job details for a specific job posting on LinkedIn.",
+    },
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Get how a job posting takes applications, and the employer's application link.\n\nReads the posting without clicking anything.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
         "job_id": {
-          "type": "string",
-          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")"
+          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "type": "object"
+    },
+    "name": "get_job_apply_url",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Get Job Apply URL"
+  },
+  {
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "job",
+          "scraping"
+        ]
+      },
+      "linkedin.dev/writes-when": [
+        "output_path"
+      ]
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Get job details for a specific job posting on LinkedIn.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "job_id": {
+          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")",
+          "type": "string"
+        },
+        "output_mode": {
+          "default": "display",
+          "description": "\"display\" (default) returns the result and writes\nnothing; \"file\" writes it and returns only saved_path, url,\njob_ids, total, promoted_job_ids, section_errors, empty_scrape, warnings and\nsection_names; \"both\" returns the full result plus saved_path.\nThe path is checked before the browser starts.",
+          "enum": [
+            "display",
+            "file",
+            "both"
+          ],
+          "type": "string"
         },
         "output_path": {
           "anyOf": [
@@ -597,47 +621,51 @@
           ],
           "default": null,
           "description": "File to write the result to when output_mode is \"file\"\nor \"both\". Relative paths resolve under\n~/.linkedin-mcp/exports; absolute paths must stay inside that\ndirectory (\"~\" is expanded first). Parent folders are created.\nAn existing file is never overwritten. A .json name receives\nthe full result; any other name receives url, sections and\njob ids as text."
-        },
-        "output_mode": {
-          "default": "display",
-          "enum": [
-            "display",
-            "file",
-            "both"
-          ],
-          "type": "string",
-          "description": "\"display\" (default) returns the result and writes\nnothing; \"file\" writes it and returns only saved_path, url,\njob_ids, total, promoted_job_ids, section_errors, empty_scrape, warnings and\nsection_names; \"both\" returns the full result plus saved_path.\nThe path is checked before the browser starts."
         }
       },
       "required": [
         "job_id"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "get_job_details",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
+    "title": "Get Job Details"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
-          "job",
+          "analytics",
           "scraping"
         ]
       }
-    }
-  },
-  {
-    "name": "get_my_analytics",
-    "title": "Get My Analytics",
+    },
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
     "description": "Get the signed-in user's own LinkedIn analytics dashboards.\n\nThese are the \"Private to you\" analytics pages, so they exist only for\nthe logged-in account; there is no per-username variant.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
+        "max_scrolls": {
+          "anyOf": [
+            {
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Maximum scroll-to-bottom iterations per section.\nDefault (None) uses the standard limit; the dashboards are short pages."
+        },
         "sections": {
           "anyOf": [
             {
@@ -661,60 +689,34 @@
           ],
           "default": null,
           "description": "Reporting window for the content and audience sections:\n\"7d\", \"28d\", \"90d\" or \"365d\" (past_7_days style values are also\naccepted). Other sections use LinkedIn's fixed windows\n(top_posts 14 days, profile_views 90 days) and ignore it.\nAn unrecognised value is refused before any page is opened.\nDefault (None) uses LinkedIn's default of 7 days."
-        },
-        "max_scrolls": {
-          "anyOf": [
-            {
-              "maximum": 50,
-              "minimum": 1,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Maximum scroll-to-bottom iterations per section.\nDefault (None) uses the standard limit; the dashboards are short pages."
         }
       },
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "get_my_analytics",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
+    "title": "Get My Analytics"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
-          "analytics",
+          "person",
           "scraping"
         ]
       }
-    }
-  },
-  {
-    "name": "get_my_profile",
-    "title": "Get My Profile",
+    },
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
     "description": "Get the authenticated user's own LinkedIn profile.\n\nResolves /in/me/ from the redirect or the profile's own links. If it\nstays unresolved, returns the main profile and reports extra sections\nin section_errors with error_type unresolved_self_alias.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
-        "sections": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Comma-separated list of extra sections to scrape.\nThe main profile page is always included.\nAvailable sections: experience, education, interests, honors, volunteering, languages, certifications, skills, projects, contact_info, posts, comments\nExamples: \"experience,education\", \"contact_info\", \"skills,projects\"\nDefault (None) scrapes only the main profile page."
-        },
         "max_scrolls": {
           "anyOf": [
             {
@@ -728,116 +730,6 @@
           ],
           "default": null,
           "description": "Maximum pagination attempts per section of your own profile."
-        }
-      },
-      "type": "object",
-      "additionalProperties": false
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
-    "_meta": {
-      "fastmcp": {
-        "tags": [
-          "person",
-          "scraping"
-        ]
-      }
-    }
-  },
-  {
-    "name": "get_notifications",
-    "title": "Get Notifications",
-    "description": "Read recent notifications for the signed-in LinkedIn member.\n\nOpening the notifications page may clear the unread badge. This tool\ndoes not open individual notifications or click their action buttons.",
-    "inputSchema": {
-      "properties": {
-        "max_scrolls": {
-          "default": 4,
-          "maximum": 12,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Maximum scrolls through the list (1-12, default 4)."
-        }
-      },
-      "type": "object",
-      "additionalProperties": false
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": true
-    },
-    "_meta": {
-      "fastmcp": {
-        "tags": [
-          "feed",
-          "notifications",
-          "scraping"
-        ]
-      }
-    }
-  },
-  {
-    "name": "get_pending_invitations",
-    "title": "Get Pending Invitations",
-    "description": "List pending LinkedIn network invitations, received or sent.\n\nReads /mynetwork/invitation-manager/{received|sent}/ and expands\ntruncated invitation notes first, so the text holds each full note.\nRead-only: nothing is accepted, ignored or withdrawn. Use\nwithdraw_invitation to take back a sent invitation.",
-    "inputSchema": {
-      "properties": {
-        "limit": {
-          "default": 20,
-          "maximum": 100,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Maximum invitations to return (1-100, default 20).\nReferences are capped exactly; the text is cut where the first\nomitted invitation begins."
-        },
-        "kind": {
-          "default": "received",
-          "enum": [
-            "received",
-            "sent"
-          ],
-          "type": "string",
-          "description": "\"received\" (default) for incoming invitations, \"sent\" for\noutgoing ones still awaiting an answer."
-        }
-      },
-      "type": "object",
-      "additionalProperties": false
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
-    "_meta": {
-      "fastmcp": {
-        "tags": [
-          "network",
-          "scraping"
-        ]
-      }
-    }
-  },
-  {
-    "name": "get_person_profile",
-    "title": "Get Person Profile",
-    "description": "Get a specific person's LinkedIn profile. The account policy allows\nonly the main page of an explicitly requested person, no extra sections.",
-    "inputSchema": {
-      "properties": {
-        "linkedin_username": {
-          "type": "string",
-          "description": "LinkedIn username (e.g., \"stickerdaniel\", \"williamhgates\"). A full profile URL is accepted too and is reduced to the username."
         },
         "sections": {
           "anyOf": [
@@ -849,7 +741,117 @@
             }
           ],
           "default": null,
-          "description": "Omit this field. Only main_profile is available for another person."
+          "description": "Comma-separated list of extra sections to scrape.\nThe main profile page is always included.\nAvailable sections: experience, education, interests, honors, volunteering, languages, certifications, skills, projects, contact_info, posts, comments\nExamples: \"experience,education\", \"contact_info\", \"skills,projects\"\nDefault (None) scrapes only the main profile page."
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_my_profile",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Get My Profile"
+  },
+  {
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "feed",
+          "notifications",
+          "scraping"
+        ]
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Read recent notifications for the signed-in LinkedIn member.\n\nOpening the notifications page may clear the unread badge. This tool\ndoes not open individual notifications or click their action buttons.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "max_scrolls": {
+          "default": 4,
+          "description": "Maximum scrolls through the list (1-12, default 4).",
+          "maximum": 12,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_notifications",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Get Notifications"
+  },
+  {
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "network",
+          "scraping"
+        ]
+      }
+    },
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "List pending LinkedIn network invitations, received or sent.\n\nReads /mynetwork/invitation-manager/{received|sent}/ and expands\ntruncated invitation notes first, so the text holds each full note.\nRead-only: nothing is accepted, ignored or withdrawn. Use\nwithdraw_invitation to take back a sent invitation.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "default": "received",
+          "description": "\"received\" (default) for incoming invitations, \"sent\" for\noutgoing ones still awaiting an answer.",
+          "enum": [
+            "received",
+            "sent"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "description": "Maximum invitations to return (1-100, default 20).\nReferences are capped exactly; the text is cut where the first\nomitted invitation begins.",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_pending_invitations",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Get Pending Invitations"
+  },
+  {
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "person",
+          "scraping"
+        ]
+      }
+    },
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Get a specific person's LinkedIn profile. The account policy allows\nonly the main page of an explicitly requested person, no extra sections.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "linkedin_username": {
+          "description": "LinkedIn username (e.g., \"stickerdaniel\", \"williamhgates\"). A full profile URL is accepted too and is reduced to the username.",
+          "type": "string"
         },
         "max_scrolls": {
           "anyOf": [
@@ -864,41 +866,49 @@
           ],
           "default": null,
           "description": "Retained for compatibility. The server never scrolls this profile."
+        },
+        "sections": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Omit this field. Only main_profile is available for another person."
         }
       },
       "required": [
         "linkedin_username"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "get_person_profile",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
+    "title": "Get Person Profile"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
-          "person",
+          "feed",
           "scraping"
         ]
       }
-    }
-  },
-  {
-    "name": "get_post_comments",
-    "title": "Get Post Comments",
+    },
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
     "description": "Get a single LinkedIn post with its full comment thread.\n\nUse a permalink supplied by the user or a verified post permalink from\nget_feed, search_posts or get_company_posts. Never match references to\nposts by position. Reading comments and nested replies leaves the post\nunchanged.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
-        "post_url": {
-          "type": "string",
-          "description": "Post permalink: a full or relative URL in either\n/feed/update/<urn>/ or /posts/<slug> form, or a bare\nurn:li:activity:<id>. Any other address is refused."
-        },
         "max_scrolls": {
           "anyOf": [
             {
@@ -912,54 +922,61 @@
           ],
           "default": null,
           "description": "Maximum comment pagination rounds (1-50, default 5).\nIncrease for posts with long comment threads."
+        },
+        "post_url": {
+          "description": "Post permalink: a full or relative URL in either\n/feed/update/<urn>/ or /posts/<slug> form, or a bare\nurn:li:activity:<id>. Any other address is refused.",
+          "type": "string"
         }
       },
       "required": [
         "post_url"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "get_post_comments",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
+    "title": "Get Post Comments"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
-          "feed",
+          "job",
           "scraping"
         ]
-      }
-    }
-  },
-  {
-    "name": "get_saved_jobs",
-    "title": "Get Saved Jobs",
+      },
+      "linkedin.dev/writes-when": [
+        "output_path"
+      ]
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
     "description": "List the authenticated user's jobs at one stage of LinkedIn's job tracker.\n\nReturns job_ids that can be passed to get_job_details for full info.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
         "max_pages": {
           "default": 3,
+          "description": "Maximum number of tracker pages to load (1-10, default 3)",
           "maximum": 10,
           "minimum": 1,
-          "type": "integer",
-          "description": "Maximum number of tracker pages to load (1-10, default 3)"
+          "type": "integer"
         },
-        "stage": {
-          "default": "saved",
+        "output_mode": {
+          "default": "display",
+          "description": "\"display\" (default) returns the result and writes\nnothing; \"file\" writes it and returns only saved_path, url,\njob_ids, total, promoted_job_ids, section_errors, empty_scrape, warnings and\nsection_names; \"both\" returns the full result plus saved_path.\nThe path is checked before the browser starts.",
           "enum": [
-            "saved",
-            "in_progress",
-            "applied",
-            "archived"
+            "display",
+            "file",
+            "both"
           ],
-          "type": "string",
-          "description": "Tracker tab: saved (default), in_progress, applied or archived."
+          "type": "string"
         },
         "output_path": {
           "anyOf": [
@@ -973,87 +990,53 @@
           "default": null,
           "description": "File to write the result to when output_mode is \"file\"\nor \"both\". Relative paths resolve under\n~/.linkedin-mcp/exports; absolute paths must stay inside that\ndirectory (\"~\" is expanded first). Parent folders are created.\nAn existing file is never overwritten. A .json name receives\nthe full result; any other name receives url, sections and\njob ids as text."
         },
-        "output_mode": {
-          "default": "display",
+        "stage": {
+          "default": "saved",
+          "description": "Tracker tab: saved (default), in_progress, applied or archived.",
           "enum": [
-            "display",
-            "file",
-            "both"
+            "saved",
+            "in_progress",
+            "applied",
+            "archived"
           ],
-          "type": "string",
-          "description": "\"display\" (default) returns the result and writes\nnothing; \"file\" writes it and returns only saved_path, url,\njob_ids, total, promoted_job_ids, section_errors, empty_scrape, warnings and\nsection_names; \"both\" returns the full result plus saved_path.\nThe path is checked before the browser starts."
+          "type": "string"
         }
       },
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "get_saved_jobs",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
-    "_meta": {
-      "fastmcp": {
-        "tags": [
-          "job",
-          "scraping"
-        ]
-      }
-    }
+    "title": "Get Saved Jobs"
   },
   {
-    "name": "get_session_status",
-    "title": "Get Session Status",
-    "description": "Report local saved-session and serving-process state.\n\nReads local observations without opening a browser, starting setup or\nlogin, or contacting LinkedIn. Stored files do not prove current\nauthentication. It answers during browser work without refreshing\nthe browser idle timer, and it names no filesystem paths.",
-    "inputSchema": {
-      "properties": {},
-      "type": "object",
-      "additionalProperties": false
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    },
     "_meta": {
       "fastmcp": {
         "tags": [
           "session"
         ]
       }
-    }
-  },
-  {
-    "name": "get_sidebar_profiles",
-    "title": "Get Sidebar Profiles",
-    "description": "Disabled by account policy. Do not call or attempt alternative member discovery.",
-    "inputSchema": {
-      "properties": {
-        "linkedin_username": {
-          "type": "string",
-          "description": "LinkedIn username of the profile page to scrape; a full profile URL is accepted too\n(e.g., \"stickerdaniel\", \"williamhgates\")"
-        }
-      },
-      "required": [
-        "linkedin_username"
-      ],
-      "type": "object",
-      "additionalProperties": false
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
     },
     "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
+      "openWorldHint": false,
+      "readOnlyHint": true
     },
+    "description": "Report local saved-session and serving-process state for requested diagnostics.\n\nReads local observations without opening a browser, starting setup or login,\nor contacting LinkedIn. Stored files do not prove current authentication.\nIn shared-browser mode these observations belong to the owner, not to a\nfrontend running a login. It answers during browser work without refreshing\nthe browser idle timer. Use ordinary LinkedIn tools directly for their\nrequested work rather than adding a status preflight.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "get_session_status",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Get Session Status"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
@@ -1061,91 +1044,81 @@
           "scraping"
         ]
       }
-    }
-  },
-  {
-    "name": "linkedin_health",
-    "title": "LinkedIn MCP Health",
-    "description": "Report server version, storage paths, and browser/session readiness.\n\nNever opens the browser and never waits for the scraper lock, so it\nanswers while another tool call or another MCP client is scraping.",
-    "inputSchema": {
-      "properties": {},
-      "type": "object",
-      "additionalProperties": false
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
     },
     "annotations": {
+      "openWorldHint": true,
       "readOnlyHint": true
     },
-    "_meta": {
-      "fastmcp": {
-        "tags": [
-          "meta"
-        ]
-      }
-    }
-  },
-  {
-    "name": "linkedin_ping",
-    "title": "LinkedIn MCP Ping",
-    "description": "List the registered tools and server capabilities.",
+    "description": "Disabled by account policy. Do not call or attempt alternative member discovery.",
     "inputSchema": {
-      "properties": {},
-      "type": "object",
-      "additionalProperties": false
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "annotations": {
-      "readOnlyHint": true
-    },
-    "_meta": {
-      "fastmcp": {
-        "tags": [
-          "meta"
-        ]
-      }
-    }
-  },
-  {
-    "name": "reply_to_conversation",
-    "title": "Reply to Conversation",
-    "description": "Reply inside an existing LinkedIn messaging thread, InMail included.\n\nSame path as send_message with thread_id: the reply opens\n/messaging/thread/<thread_id>/ and types only into that thread.\nsend_message still accepts thread_id; this tool is the named form of\nthat reply.",
-    "inputSchema": {
+      "additionalProperties": false,
       "properties": {
-        "thread_id": {
-          "type": "string",
-          "description": "LinkedIn messaging thread ID, or a /messaging/thread/<id>/\nreference as another tool returned it"
-        },
-        "message": {
-          "type": "string",
-          "description": "Message text, read as send_message reads it"
-        },
-        "confirm_send": {
-          "type": "boolean",
-          "description": "Must be True to send. False is a dry run"
+        "linkedin_username": {
+          "description": "LinkedIn username of the profile page to scrape; a full profile URL is accepted too\n(e.g., \"stickerdaniel\", \"williamhgates\")",
+          "type": "string"
         }
       },
       "required": [
-        "thread_id",
-        "message",
-        "confirm_send"
+        "linkedin_username"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "get_sidebar_profiles",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Get Sidebar Profiles"
+  },
+  {
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "meta"
+        ]
+      }
     },
     "annotations": {
-      "destructiveHint": true,
-      "openWorldHint": true
+      "readOnlyHint": true
     },
+    "description": "Report server version, storage paths, and browser/session readiness.\n\nNever opens the browser and never waits for the scraper lock, so it\nanswers while another tool call or another MCP client is scraping.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "linkedin_health",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "LinkedIn MCP Health"
+  },
+  {
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "meta"
+        ]
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "description": "List the registered tools and server capabilities.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "linkedin_ping",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "LinkedIn MCP Ping"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
@@ -1153,35 +1126,43 @@
           "messaging"
         ]
       }
-    }
-  },
-  {
-    "name": "save_job",
-    "title": "Save Job",
-    "description": "Save a job posting to the authenticated user's saved jobs.",
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "openWorldHint": true
+    },
+    "description": "Reply inside an existing LinkedIn messaging thread, InMail included.\n\nSame path as send_message with thread_id: the reply opens\n/messaging/thread/<thread_id>/ and types only into that thread.\nsend_message still accepts thread_id; this tool is the named form of\nthat reply.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
-        "job_id": {
-          "type": "string",
-          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")"
+        "confirm_send": {
+          "description": "Must be True to send. False is a dry run",
+          "type": "boolean"
+        },
+        "message": {
+          "description": "Message text, read as send_message reads it",
+          "type": "string"
+        },
+        "thread_id": {
+          "description": "LinkedIn messaging thread ID, or a /messaging/thread/<id>/\nreference as another tool returned it",
+          "type": "string"
         }
       },
       "required": [
-        "job_id"
+        "thread_id",
+        "message",
+        "confirm_send"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "reply_to_conversation",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "idempotentHint": true,
-      "openWorldHint": true
-    },
+    "title": "Reply to Conversation"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
@@ -1189,33 +1170,35 @@
           "scraping"
         ]
       }
-    }
-  },
-  {
-    "name": "search_companies",
-    "title": "Search Companies",
-    "description": "Search for companies on LinkedIn.",
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Save a job posting to the authenticated user's saved jobs.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
-        "keywords": {
-          "type": "string",
-          "description": "Search keywords (e.g., \"fintech\", \"anthropic\", \"electric vehicles\")"
+        "job_id": {
+          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")",
+          "type": "string"
         }
       },
       "required": [
-        "keywords"
+        "job_id"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "save_job",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
+    "title": "Save Job"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
@@ -1223,39 +1206,33 @@
           "search"
         ]
       }
-    }
-  },
-  {
-    "name": "search_conversations",
-    "title": "Search Conversations",
-    "description": "Search messages by keyword.\n\nClick-derived references require an observed different thread path\nafter each row click. The first unverifiable click stops further row\nclicks and is reported in section_errors.search_results. Already-read\ntext and independently extracted anchors retain their normal handling.\nA result without that diagnostic does not guarantee that every\nconversation was enumerated.\n\nWhen the search opens a conversation and no result rows attach,\nsections is empty and section_errors.search_results reports\nsearch_opened_thread. That is an empty result, not a failed read:\nthe open thread and the empty-state list are not returned.",
+    },
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Search for companies on LinkedIn.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
         "keywords": {
-          "type": "string",
-          "description": "Search keywords to filter conversations"
-        },
-        "limit": {
-          "default": 20,
-          "maximum": 50,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Maximum number of search-result rows to enumerate as\nconversation references (1-50, default 20). Each enumeration\nselects the row in LinkedIn's UI and may mark it as read, so\na low cap is preferable for noisy queries."
+          "description": "Search keywords (e.g., \"fintech\", \"anthropic\", \"electric vehicles\")",
+          "type": "string"
         }
       },
       "required": [
         "keywords"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "search_companies",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "openWorldHint": true
-    },
+    "title": "Search Companies"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
@@ -1263,37 +1240,60 @@
           "search"
         ]
       }
-    }
-  },
-  {
-    "name": "search_jobs",
-    "title": "Search Jobs",
-    "description": "Search for jobs on LinkedIn.\n\nReturns job_ids that can be passed to get_job_details for full info.",
+    },
+    "annotations": {
+      "openWorldHint": true
+    },
+    "description": "Search messages by keyword.\n\nClick-derived references require an observed different thread path\nafter each row click. The first unverifiable click stops further row\nclicks and is reported in section_errors.search_results. Already-read\ntext and independently extracted anchors retain their normal handling.\nA result without that diagnostic does not guarantee that every\nconversation was enumerated.\n\nWhen the search opens a conversation and no result rows attach,\nsections is empty and section_errors.search_results reports\nsearch_opened_thread. That is an empty result, not a failed read:\nthe open thread and the empty-state list are not returned.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
         "keywords": {
-          "type": "string",
-          "description": "Search keywords (e.g., \"software engineer\", \"data scientist\")"
+          "description": "Search keywords to filter conversations",
+          "type": "string"
         },
-        "location": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "A place name (e.g., \"San Francisco\") or numeric LinkedIn\ngeo ID (e.g., \"103644278\"). The redesigned search may drop\nplace names. Numeric IDs are sent as geoId."
-        },
-        "max_pages": {
-          "default": 3,
-          "maximum": 10,
+        "limit": {
+          "default": 20,
+          "description": "Maximum number of search-result rows to enumerate as\nconversation references (1-50, default 20). Each enumeration\nselects the row in LinkedIn's UI and may mark it as read, so\na low cap is preferable for noisy queries.",
+          "maximum": 50,
           "minimum": 1,
-          "type": "integer",
-          "description": "Maximum number of result pages to load (1-10, default 3)"
-        },
+          "type": "integer"
+        }
+      },
+      "required": [
+        "keywords"
+      ],
+      "type": "object"
+    },
+    "name": "search_conversations",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Search Conversations"
+  },
+  {
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "job",
+          "search"
+        ]
+      },
+      "linkedin.dev/writes-when": [
+        "dismiss_ids",
+        "output_path"
+      ]
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Search for jobs on LinkedIn.\n\nReturns job_ids that can be passed to get_job_details for full info.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
         "date_posted": {
           "anyOf": [
             {
@@ -1305,65 +1305,6 @@
           ],
           "default": null,
           "description": "Filter by posting date (past_hour, past_24_hours, past_week, past_month)"
-        },
-        "job_type": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Filter by job type, comma-separated (full_time, part_time, contract, temporary, volunteer, internship, other)"
-        },
-        "experience_level": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Filter by experience level, comma-separated (internship, entry, associate, mid_senior, director, executive)"
-        },
-        "work_type": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Filter by work type, comma-separated (on_site, remote, hybrid)"
-        },
-        "easy_apply": {
-          "default": false,
-          "type": "boolean",
-          "description": "Only show Easy Apply jobs (default false)"
-        },
-        "sort_by": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Sort results (date, relevance)"
-        },
-        "start": {
-          "default": 0,
-          "minimum": 0,
-          "type": "integer",
-          "description": "Result offset to begin at (default 0). Pass a previous\ncall's pagination.next_offset, with the same search\narguments, to continue where it stopped."
         },
         "dismiss_ids": {
           "anyOf": [
@@ -1380,6 +1321,68 @@
           "default": null,
           "description": "Job ids to dismiss from LinkedIn job search wherever\nthis search meets them. IRREVERSIBLE. At most 10 per call."
         },
+        "easy_apply": {
+          "default": false,
+          "description": "Only show Easy Apply jobs (default false)",
+          "type": "boolean"
+        },
+        "experience_level": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Filter by experience level, comma-separated (internship, entry, associate, mid_senior, director, executive)"
+        },
+        "job_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Filter by job type, comma-separated (full_time, part_time, contract, temporary, volunteer, internship, other)"
+        },
+        "keywords": {
+          "description": "Search keywords (e.g., \"software engineer\", \"data scientist\")",
+          "type": "string"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A place name (e.g., \"San Francisco\") or numeric LinkedIn\ngeo ID (e.g., \"103644278\"). The redesigned search may drop\nplace names. Numeric IDs are sent as geoId."
+        },
+        "max_pages": {
+          "default": 3,
+          "description": "Maximum number of result pages to load (1-10, default 3)",
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "output_mode": {
+          "default": "display",
+          "description": "\"display\" (default) returns the result and writes\nnothing; \"file\" writes it and returns only saved_path, url,\njob_ids, total, promoted_job_ids, section_errors, empty_scrape, warnings and\nsection_names; \"both\" returns the full result plus saved_path.\nThe path is checked before the browser starts.",
+          "enum": [
+            "display",
+            "file",
+            "both"
+          ],
+          "type": "string"
+        },
         "output_path": {
           "anyOf": [
             {
@@ -1392,52 +1395,7 @@
           "default": null,
           "description": "File to write the result to when output_mode is \"file\"\nor \"both\". Relative paths resolve under\n~/.linkedin-mcp/exports; absolute paths must stay inside that\ndirectory (\"~\" is expanded first). Parent folders are created.\nAn existing file is never overwritten. A .json name receives\nthe full result; any other name receives url, sections and\njob ids as text."
         },
-        "output_mode": {
-          "default": "display",
-          "enum": [
-            "display",
-            "file",
-            "both"
-          ],
-          "type": "string",
-          "description": "\"display\" (default) returns the result and writes\nnothing; \"file\" writes it and returns only saved_path, url,\njob_ids, total, promoted_job_ids, section_errors, empty_scrape, warnings and\nsection_names; \"both\" returns the full result plus saved_path.\nThe path is checked before the browser starts."
-        }
-      },
-      "required": [
-        "keywords"
-      ],
-      "type": "object",
-      "additionalProperties": false
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": true,
-      "openWorldHint": true
-    },
-    "_meta": {
-      "fastmcp": {
-        "tags": [
-          "job",
-          "search"
-        ]
-      }
-    }
-  },
-  {
-    "name": "search_people",
-    "title": "Search People",
-    "description": "Search for people on LinkedIn. This server requires targeted mode,\nnonblank keywords and one page. No connection expansion. Returns\nat most three profile paths. Never follow the results automatically.",
-    "inputSchema": {
-      "properties": {
-        "keywords": {
-          "type": "string",
-          "description": "A specific, nonblank query requested by the user."
-        },
-        "location": {
+        "sort_by": {
           "anyOf": [
             {
               "type": "string"
@@ -1447,22 +1405,67 @@
             }
           ],
           "default": null,
-          "description": "Optional free-text filter. Prefer geo_urn for location filtering."
+          "description": "Sort results (date, relevance)"
         },
-        "network": {
+        "start": {
+          "default": 0,
+          "description": "Result offset to begin at (default 0). Pass a previous\ncall's pagination.next_offset, with the same search\narguments, to continue where it stopped.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "work_type": {
           "anyOf": [
             {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
+              "type": "string"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "Optional connection-degree filter. Each element is one of\n\"F\" (1st-degree), \"S\" (2nd-degree), \"O\" (3rd-degree and beyond).\nExample: [\"F\"] to only return 1st-degree connections. A single\ntoken (\"F\") or a comma-separated string (\"F,S\") is also\naccepted, for clients that cannot transmit an array."
+          "description": "Filter by work type, comma-separated (on_site, remote, hybrid)"
+        }
+      },
+      "required": [
+        "keywords"
+      ],
+      "type": "object"
+    },
+    "name": "search_jobs",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Search Jobs"
+  },
+  {
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "person",
+          "search"
+        ]
+      }
+    },
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Search for people on LinkedIn. This server requires targeted mode,\nnonblank keywords and one page. No connection expansion. Returns\nat most three profile paths. Never follow the results automatically.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "connection_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Network expansion is disabled. Omit this field."
         },
         "current_company": {
           "anyOf": [
@@ -1491,7 +1494,11 @@
           "default": null,
           "description": "Optional numeric location identifiers."
         },
-        "connection_of": {
+        "keywords": {
+          "description": "A specific, nonblank query requested by the user.",
+          "type": "string"
+        },
+        "location": {
           "anyOf": [
             {
               "type": "string"
@@ -1501,48 +1508,71 @@
             }
           ],
           "default": null,
-          "description": "Network expansion is disabled. Omit this field."
+          "description": "Numeric LinkedIn geo URN id. Use geo_urn instead for multiple locations."
         },
         "max_pages": {
           "default": 1,
+          "description": "Only one page is permitted. The server does not scroll for more results.",
           "maximum": 1,
           "minimum": 1,
-          "type": "integer",
-          "description": "Only one page is permitted. The server does not scroll for more results."
+          "type": "integer"
+        },
+        "network": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional connection-degree filter. Each element is one of\n\"F\" (1st-degree), \"S\" (2nd-degree), \"O\" (3rd-degree and beyond).\nExample: [\"F\"] to only return 1st-degree connections. A single\ntoken (\"F\") or a comma-separated string (\"F,S\") is also\naccepted, for clients that cannot transmit an array."
         }
       },
       "required": [
         "keywords"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "search_people",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
+    "title": "Search People"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
-          "person",
+          "post",
           "search"
         ]
       }
-    }
-  },
-  {
-    "name": "search_posts",
-    "title": "Search Posts",
+    },
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
     "description": "Search LinkedIn posts/content globally by keyword (the \"Posts\" tab).\n\nUse this to catch informal hiring posts (\"we're hiring\", \"Buscamos\n...\", \"estamos contratando\", \"join our team\") that often appear before\na formal job listing exists. This is global content search, distinct\nfrom get_feed (your own home feed) and get_company_posts (one\ncompany's page).\n\nThe optional posts list pairs visible excerpts with their permalinks.\nUnresolved cards have a null permalink. Never match page-wide links by\nposition or automatically open a result.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
-        "keywords": {
-          "type": "string",
-          "description": "Search keywords (e.g., \"Buscamos Unity\", \"AI automation hiring\")"
+        "content_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional \"Content type\" filter. One of \"videos\",\n\"images\", \"job_posts\", \"live_videos\", \"documents\". Omit for\nevery content type."
         },
         "date_posted": {
           "anyOf": [
@@ -1556,17 +1586,16 @@
           "default": null,
           "description": "Optional recency filter. One of \"past-24h\",\n\"past-week\", \"past-month\"; the \"past_24_hours\" / \"past_week\" /\n\"past_month\" spellings used by search_jobs are accepted too.\nOmit for any time."
         },
-        "content_type": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Optional \"Content type\" filter. One of \"videos\",\n\"images\", \"job_posts\", \"live_videos\", \"documents\". Omit for\nevery content type."
+        "keywords": {
+          "description": "Search keywords (e.g., \"Buscamos Unity\", \"AI automation hiring\")",
+          "type": "string"
+        },
+        "max_pages": {
+          "default": 3,
+          "description": "Scroll depth as result \"pages\" of ~5 scrolls each\n(1-10, default 3). Content search is an infinite scroll, so\nthis caps how far the page is scrolled rather than fetching\ndiscrete pages.",
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
         },
         "sort_by": {
           "anyOf": [
@@ -1579,55 +1608,48 @@
           ],
           "default": null,
           "description": "Optional sort. \"date\" for Latest, \"relevance\" for Top\nmatch. Omit to keep LinkedIn's default ordering. An explicit\nsort dropped or changed in the settled URL is reported as\nsection_errors.search_results.error_type \"filters_dropped\"."
-        },
-        "max_pages": {
-          "default": 3,
-          "maximum": 10,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Scroll depth as result \"pages\" of ~5 scrolls each\n(1-10, default 3). Content search is an infinite scroll, so\nthis caps how far the page is scrolled rather than fetching\ndiscrete pages."
         }
       },
       "required": [
         "keywords"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "search_posts",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": true
-    },
+    "title": "Search Posts"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
-          "post",
-          "search"
+          "actions",
+          "messaging"
         ]
       }
-    }
-  },
-  {
-    "name": "send_message",
-    "title": "Send Message",
-    "description": "Send a new message to a LinkedIn user, or reply inside an existing thread.\n\nTo reply in an existing conversation, such as a recruiter or InMail\nthread, pass its thread_id. The reply is addressed by thread_id alone:\nthe tool opens /messaging/thread/<thread_id>/, stops unless LinkedIn\nlands exactly there, and types only into the composer docked in that\nthread's own pane. It never falls back to profile-based compose, so a\nthread LinkedIn does not open returns ``thread_unavailable`` rather than\nstarting a separate DM. With thread_id, linkedin_username is ignored\n(neither validated nor used; the schema still requires a value) and\nprofile_urn must be omitted. Thread IDs come from the\n/messaging/thread/<id>/ references of get_inbox, get_conversation and\nsearch_conversations; the reference itself is accepted.\n\nWithout thread_id, profile-based targeting opens LinkedIn's compose\nflow. It is not a safe reply path for an existing recruiter/InMail or\nmessaging thread: it may create a separate DM even after you inspect\nthat thread with get_conversation or search_conversations. Those tools\nonly read an existing thread; pass its thread_id here to reply in it.\n\nThe recipient must be directly messageable from the profile page. If\nLinkedIn does not expose a normal Message action, use connect_with_person\nfirst, then retry send_message only after the connection request is\naccepted. A ``status`` of ``enter_to_send_enabled`` means the account\nhas LinkedIn's \"Press Enter to Send\" preference on, which hides the Send\nbutton; relay the returned instructions to the user, who switches it to\n\"Click Send to send\" before retrying. The dry run (confirm_send False)\nreports it too. Recipient authorization comes from validating one\nrecipient-specific Message action carrying the target URN, then following\nits browser navigation and pinning the exact final route. Visible profile\nlinks or recipient URNs in the composer are optional corroboration; any\ncontradiction fails closed. A thread reply pins the thread route the same\nway, and a local identity its pane header does not also show fails\nclosed. No Voyager or other private API is used. This is a write\noperation when confirm_send is True.\n\nA message may span several lines and paragraphs: write real line\nbreaks, not escape sequences. Each line break is entered with the\ncomposer's line-break command, the one Shift+Enter runs, and never as a\nkey press, so it cannot trigger an Enter-to-send and the whole message\nis sent as one message. A blank line between paragraphs is kept.",
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "openWorldHint": true
+    },
+    "description": "Send a new message to a LinkedIn user, or reply inside an existing thread.\n\nTo reply in an existing conversation, such as a recruiter or InMail\nthread, pass its thread_id. The reply is addressed by thread_id alone:\nthe tool opens /messaging/thread/<thread_id>/, stops unless LinkedIn\nlands exactly there, and types only into the composer docked in that\nthread's own pane. It never falls back to profile-based compose, so a\nthread LinkedIn does not open returns ``thread_unavailable`` rather than\nstarting a separate DM. With thread_id, linkedin_username is ignored\n(neither validated nor used; the schema still requires a value) and\nprofile_urn must be omitted. Thread IDs come from the\n/messaging/thread/<id>/ references of get_inbox, get_conversation and\nsearch_conversations; the reference itself is accepted.\n\nWithout thread_id, profile-based targeting opens LinkedIn's compose\nflow. It is not a safe reply path for an existing recruiter/InMail or\nmessaging thread: it may create a separate DM even after you inspect\nthat thread with get_conversation or search_conversations. Those tools\nonly read an existing thread. To reply, use reply_to_conversation with the thread's id instead or pass thread_id here.\n\nThe recipient must be directly messageable from the profile page. If\nLinkedIn does not expose a normal Message action, use connect_with_person\nfirst, then retry send_message only after the connection request is\naccepted. A ``status`` of ``enter_to_send_enabled`` means the account\nhas LinkedIn's \"Press Enter to Send\" preference on, which hides the Send\nbutton; relay the returned instructions to the user, who switches it to\n\"Click Send to send\" before retrying. The dry run (confirm_send False)\nreports it too. Recipient authorization comes from validating one\nrecipient-specific Message action carrying the target URN, then following\nits browser navigation and pinning the exact final route. Visible profile\nlinks or recipient URNs in the composer are optional corroboration; any\ncontradiction fails closed. A thread reply pins the thread route the same\nway, and a local identity its pane header does not also show fails\nclosed. No Voyager or other private API is used. This is a write\noperation when confirm_send is True.\n\nA message may span several lines and paragraphs: write real line\nbreaks, not escape sequences. Each line break is entered with the\ncomposer's line-break command, the one Shift+Enter runs, and never as a\nkey press, so it cannot trigger an Enter-to-send and the whole message\nis sent as one message. A blank line between paragraphs is kept.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
+        "confirm_send": {
+          "description": "Must be True to send the message",
+          "type": "boolean"
+        },
         "linkedin_username": {
-          "type": "string",
-          "description": "LinkedIn username of the recipient; a full\nprofile URL is accepted too. Ignored when thread_id is given."
+          "description": "LinkedIn username of the recipient; a full\nprofile URL is accepted too. Ignored when thread_id is given.",
+          "type": "string"
         },
         "message": {
-          "type": "string",
-          "description": "Message text to send. Line breaks (LF or CRLF) are kept, so\na multi-paragraph message is sent whole; blank lines before the\nfirst line or after the last, and spaces at the end of a line,\nare dropped. Every other C0 control character, including tab\nand a CR outside CRLF, and DEL are rejected."
-        },
-        "confirm_send": {
-          "type": "boolean",
-          "description": "Must be True to send the message"
+          "description": "Message text. LF, CRLF and CR all end a line; an empty line\nseparates paragraphs and is kept. Whitespace-only lines count as\nempty, and leading and trailing whitespace of the whole message\nis removed, as LinkedIn does when sending. Tab, other control\ncharacters, DEL, U+0085, U+2028 and U+2029 are refused.",
+          "type": "string"
         },
         "profile_urn": {
           "anyOf": [
@@ -1659,36 +1681,34 @@
         "message",
         "confirm_send"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "send_message",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "destructiveHint": true,
-      "openWorldHint": true
-    },
+    "title": "Send Message"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
-          "actions",
-          "messaging"
+          "job",
+          "scraping"
         ]
       }
-    }
-  },
-  {
-    "name": "submit_easy_apply",
-    "title": "Submit Easy Apply",
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
     "description": "Answer a job posting's Easy Apply form, and send it when asked to.\n\nUse the exact field labels returned by get_easy_apply_form. Only\nconfirm_submit=True sends the application. Even without submitting,\nLinkedIn may save answers and uploaded files to your account. Closing\nthe form discards the draft, including any draft LinkedIn resumes.\nOver HTTP or an attached Chrome, select a résumé already on LinkedIn.\nFile uploads require local stdio with a managed browser.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
-        "job_id": {
-          "type": "string",
-          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")"
-        },
         "answers": {
           "anyOf": [
             {
@@ -1717,33 +1737,34 @@
           "default": null,
           "description": "Field label to answer"
         },
-        "follow_company": {
-          "default": false,
-          "type": "boolean",
-          "description": "Leave the follow-the-company checkbox checked"
-        },
         "confirm_submit": {
           "default": false,
-          "type": "boolean",
-          "description": "Send the application. Submitting cannot be undone"
+          "description": "Send the application. Submitting cannot be undone",
+          "type": "boolean"
+        },
+        "follow_company": {
+          "default": false,
+          "description": "Leave the follow-the-company checkbox checked",
+          "type": "boolean"
+        },
+        "job_id": {
+          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")",
+          "type": "string"
         }
       },
       "required": [
         "job_id"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "submit_easy_apply",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": true,
-      "idempotentHint": false,
-      "openWorldHint": true
-    },
+    "title": "Submit Easy Apply"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
@@ -1751,69 +1772,35 @@
           "scraping"
         ]
       }
-    }
-  },
-  {
-    "name": "unsave_job",
-    "title": "Unsave Job",
-    "description": "Remove a job from the authenticated user's saved jobs.",
-    "inputSchema": {
-      "properties": {
-        "job_id": {
-          "type": "string",
-          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")"
-        }
-      },
-      "required": [
-        "job_id"
-      ],
-      "type": "object",
-      "additionalProperties": false
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
     },
     "annotations": {
-      "readOnlyHint": false,
       "destructiveHint": true,
       "idempotentHint": true,
-      "openWorldHint": true
+      "openWorldHint": true,
+      "readOnlyHint": false
     },
-    "_meta": {
-      "fastmcp": {
-        "tags": [
-          "job",
-          "scraping"
-        ]
-      }
-    }
-  },
-  {
-    "name": "withdraw_invitation",
-    "title": "Withdraw Invitation",
-    "description": "Withdraw a connection request you sent that is still pending.\n\nOpens the person's profile and clicks Withdraw only when a fresh read\nof that profile shows the request as pending. Any other state is\nreported back without touching the page. LinkedIn may block a new\ninvitation to the same person for a while after a withdrawal.",
+    "description": "Remove a job from the authenticated user's saved jobs.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
-        "linkedin_username": {
-          "type": "string",
-          "description": "LinkedIn username (e.g., \"stickerdaniel\", \"williamhgates\"). A full profile URL is accepted too and is reduced to the username."
+        "job_id": {
+          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")",
+          "type": "string"
         }
       },
       "required": [
-        "linkedin_username"
+        "job_id"
       ],
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
+    "name": "unsave_job",
     "outputSchema": {
-      "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "type": "object"
     },
-    "annotations": {
-      "destructiveHint": true,
-      "openWorldHint": true
-    },
+    "title": "Unsave Job"
+  },
+  {
     "_meta": {
       "fastmcp": {
         "tags": [
@@ -1821,6 +1808,30 @@
           "network"
         ]
       }
-    }
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "openWorldHint": true
+    },
+    "description": "Withdraw a connection request you sent that is still pending.\n\nOpens the person's profile and clicks Withdraw only when a fresh read\nof that profile shows the request as pending. Any other state is\nreported back without touching the page. LinkedIn may block a new\ninvitation to the same person for a while after a withdrawal.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "linkedin_username": {
+          "description": "LinkedIn username (e.g., \"stickerdaniel\", \"williamhgates\"). A full profile URL is accepted too and is reduced to the username.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "linkedin_username"
+      ],
+      "type": "object"
+    },
+    "name": "withdraw_invitation",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Withdraw Invitation"
   }
 ]

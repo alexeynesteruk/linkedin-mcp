@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "linkedin-mcp-server",
   "display_name": "MCP Server for LinkedIn",
-  "version": "4.26.1",
+  "version": "4.33.0",
   "description": "MCP server that gives Claude access to LinkedIn profiles, companies, job details, and people search through your own account",
   "long_description": "# MCP Server for LinkedIn\n\n> Disclaimer: This is an independent, community project. It is not affiliated with, authorized by, endorsed by, or sponsored by LinkedIn Corporation or Microsoft. \"LinkedIn\" is a registered trademark of LinkedIn Corporation and is used here only descriptively to identify the third-party service this software interoperates with.\n\nBrowser tools start paused. Before enabling them, configure the shared MySQL ledger and review the account safety guide in this fork. Use linkedin_health to check the policy without contacting LinkedIn. For an existing hosted service, connect to its authenticated HTTP endpoint instead of installing a local browser.",
   "author": {
@@ -39,7 +39,8 @@
         "--no-auto-import"
       ],
       "env": {
-        "LINKEDIN_MCP_RUNTIME": "mcpb"
+        "LINKEDIN_MCP_RUNTIME": "mcpb",
+        "CHROME_PATH": "${user_config.chrome_path}"
       }
     }
   },
@@ -146,7 +147,7 @@
     },
     {
       "name": "send_message",
-      "description": "Compose and send a new message, which may span several lines and paragraphs (LF or CRLF line breaks, sent whole as one message) but carries no other C0 or DEL control characters (tab and a lone CR are refused), to a LinkedIn user with explicit confirmation and optional profile URN support, or reply inside an existing thread by thread_id; profile-based targeting may create a separate DM instead of replying in an existing thread, and when no normal Message action is exposed, use connect_with_person and retry after acceptance"
+      "description": "Compose and send a message, line breaks and empty lines included, without tab or other control characters. Pass thread_id to reply in an existing conversation. Sending requires explicit confirmation."
     },
     {
       "name": "reply_to_conversation",
@@ -189,7 +190,15 @@
       "description": "List the registered tools and server capabilities"
     }
   ],
-  "user_config": {},
+  "user_config": {
+    "chrome_path": {
+      "type": "file",
+      "title": "Chrome executable",
+      "description": "Optional. Path to a Chrome, Chromium or Chrome for Testing executable to use instead of the bundled Chromium, such as /usr/bin/google-chrome. Leave blank to use the bundled browser.",
+      "required": false,
+      "default": ""
+    }
+  },
   "compatibility": {
     "claude_desktop": ">=0.10.0",
     "platforms": [

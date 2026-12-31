@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastmcp.exceptions import ToolError
 
+from linkedin_mcp_server.core.exceptions import ProfileNotFoundError, RateLimitError
 from linkedin_mcp_server.core.throttle import (
     browser_call_record,
     reset_throttle_record,
@@ -22,8 +23,11 @@ from linkedin_mcp_server.core.throttle import (
     throttled_count,
     watch_responses,
 )
-from linkedin_mcp_server.core.exceptions import ProfileNotFoundError, RateLimitError
-from linkedin_mcp_server.error_handler import raise_tool_error
+from linkedin_mcp_server.error_handler import (
+    CodedToolError,
+    ErrorCode,
+    raise_tool_error,
+)
 from linkedin_mcp_server.exceptions import SessionExpiredError
 
 
@@ -56,13 +60,6 @@ def record(*responses: SimpleNamespace) -> None:
     for item in responses:
         listeners["request"](item.request)
         listeners["response"](item)
-
-
-@pytest.fixture(autouse=True)
-def _forget_the_previous_record():
-    reset_throttle_record()
-    yield
-    reset_throttle_record()
 
 
 @pytest.fixture
@@ -262,33 +259,27 @@ class TestTheClientIsToldAboutThrottling:
         assert "HTTP 429" in str(caught.value)
 
     @pytest.mark.parametrize(
-        "failure",
+        ("failure", "code", "retry_after"),
         [
-            RateLimitError("x", suggested_wait_time=120),
-            ProfileNotFoundError("x"),
-            RuntimeError("list index out of range"),
+            (RateLimitError("x", suggested_wait_time=120), ErrorCode.RATE_LIMITED, 120),
+            (ProfileNotFoundError("x"), ErrorCode.NOT_FOUND, None),
+            (RuntimeError("list index out of range"), ErrorCode.INTERNAL, None),
         ],
         ids=["rate limit", "not found", "unclassified"],
     )
-    def test_the_evidence_keeps_the_failures_own_words(self, failure):
+    def test_the_evidence_keeps_the_failures_code(self, failure, code, retry_after):
         # The sentence is evidence beside the classification, never a new one:
         # a refused beacon does not turn a missing profile into a rate limit.
         record(response(429, "https://www.linkedin.com/voyager/api/messaging/x"))
 
-        with pytest.raises(ToolError) as caught:
+        with pytest.raises(CodedToolError) as caught:
             raise_tool_error(failure, "get_person_profile")
 
         assert "HTTP 429" in str(caught.value)
-        if isinstance(failure, RateLimitError):
-            assert "Rate limit detected" in str(caught.value)
-            assert "120 seconds" in str(caught.value)
-        elif isinstance(failure, ProfileNotFoundError):
-            assert "Profile not found" in str(caught.value)
-        else:
-            assert str(caught.value).startswith("LinkedIn answered HTTP 429")
+        assert (caught.value.code, caught.value.retry_after) == (code, retry_after)
 
     def test_the_evidence_is_not_repeated_when_a_tool_wraps_twice(self):
-        # Tool catch sites hand the ToolError back through here.
+        # 16 of the 18 tool catch sites hand the ToolError back through here.
         record(response(429, "https://www.linkedin.com/voyager/api/messaging/x"))
 
         with pytest.raises(ToolError) as caught:
@@ -300,7 +291,8 @@ class TestTheClientIsToldAboutThrottling:
         assert str(caught.value).count("HTTP 429") == 1
 
     def test_the_cause_still_reaches_a_middleware_in_one_hop(self):
-        # Appending evidence must not add a link to the cause chain.
+        # The chain the daemon's auth signal is classified by. Appending
+        # evidence must not add a link to it.
         record(response(429, "https://www.linkedin.com/voyager/api/messaging/x"))
 
         with pytest.raises(ToolError) as caught:
@@ -311,7 +303,7 @@ class TestTheClientIsToldAboutThrottling:
         while current is not None:
             chain.append(type(current))
             current = current.__cause__
-        assert chain == [ToolError, SessionExpiredError]
+        assert chain == [CodedToolError, SessionExpiredError]
 
     def test_an_unclassified_failure_keeps_its_credentials_redacted(self, monkeypatch):
         # The catch-all redacts a proxy password before FastMCP logs the
@@ -360,15 +352,12 @@ class TestTheRecordBelongsToOneCall:
             SequentialToolExecutionMiddleware,
         )
 
-        from linkedin_mcp_server import account_safety
-
-        # The refusal now also holds the account. Advance past the hold
-        # and acknowledge it, without clearing the diagnostic under test.
-        clock = SimpleNamespace(time=lambda: 1000)
-        monkeypatch.setattr(account_safety, "time", clock)
+        # Keep the previous call's diagnostic, isolating it from the
+        # account-wide hold which would correctly refuse a new call.
+        monkeypatch.setattr(
+            "linkedin_mcp_server.core.throttle.report_refusal", lambda _seconds: None
+        )
         record(response(429, "https://www.linkedin.com/voyager/api/messaging/x"))
-        clock.time = lambda: 90000
-        account_safety.acknowledge()
 
         lease = MagicMock()
         lease.try_acquire.return_value = True

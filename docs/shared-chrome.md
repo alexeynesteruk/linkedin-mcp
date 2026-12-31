@@ -19,11 +19,13 @@ loopback behind an authenticated route. The CDP endpoint must be reachable
 on loopback from the MCP container, for example through a shared network
 namespace with Chrome.
 
-Supply `LINKEDIN_HTTP_TOKEN`, `LINKEDIN_CDP_URL` and
+Supply `LINKEDIN_MCP_HTTP_TOKEN`, `LINKEDIN_CDP_URL` and
 `LINKEDIN_SAFETY_DATABASE_URL` through the service environment when starting
 the container. Mount the database CA read-only. Keep secrets, profiles and
 cookie exports out of source control and images. The HTTP token authenticates
-MCP requests. The database stores [attempts and holds](account-safety.md).
+MCP requests. Use at least 32 printable ASCII characters without spaces.
+The legacy `LINKEDIN_HTTP_TOKEN` has the same minimum. Set only one
+variable and rotate shorter tokens before upgrading. The database stores [attempts and holds](account-safety.md).
 Neither replaces the browser session. Preserve both the profile and the
 ledger when replacing the MCP container.
 

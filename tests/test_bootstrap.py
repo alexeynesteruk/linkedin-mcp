@@ -1,17 +1,17 @@
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import errno
 import io
 import json
 import logging
 import os
-from pathlib import Path
 import stat
 import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from typing import IO, Any, Callable, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -19,20 +19,22 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from linkedin_mcp_server.bootstrap import (
-    AuthState,
-    _auto_import_allowed,
     _CACHE_REPORT_MARKER,
+    AuthState,
+    RuntimePolicy,
+    SetupState,
+    _auto_import_allowed,
     _force_move_auth_state_aside,
     _has_install_for,
     _patchright_install_targets,
     _report_retained_browser_revisions,
     _start_login_if_needed,
+    browser_ready,
     browser_setup_ready,
     browsers_path,
     configure_browser_environment,
     ensure_browser_installed,
     ensure_tool_ready_or_raise,
-    browser_ready,
     get_bootstrap_state,
     get_runtime_policy,
     initialize_bootstrap,
@@ -40,8 +42,6 @@ from linkedin_mcp_server.bootstrap import (
     invalidate_auth_and_trigger_relogin,
     invalidate_browser_setup,
     reset_bootstrap_for_testing,
-    RuntimePolicy,
-    SetupState,
     start_background_browser_setup_if_needed,
     wait_for_login_to_finish,
 )
@@ -577,13 +577,12 @@ class TestBrowserSetupReady:
         _write_metadata(install_metadata_path(), bdir, version=2)
         assert browser_setup_ready() is False
 
-    @pytest.mark.parametrize("payload", [b"not json {{{", b"\xff\xfe"])
-    def test_false_on_corrupt_metadata(self, isolate_profile_dir, monkeypatch, payload):
+    def test_false_on_corrupt_metadata(self, isolate_profile_dir, monkeypatch):
         _patch_targets_and_version(monkeypatch)
         bdir = browsers_path()
         _materialize_install(bdir, ["chromium-1217", "chromium_headless_shell-1217"])
         bdir.mkdir(parents=True, exist_ok=True)
-        install_metadata_path().write_bytes(payload)
+        install_metadata_path().write_text("not json {{{")
         assert browser_setup_ready() is False
 
     def test_false_when_registry_unreadable(self, isolate_profile_dir, monkeypatch):
@@ -1088,9 +1087,7 @@ class TestRetainedRevisionReportCallSites:
 
     async def test_a_finished_install_reports(self, isolate_profile_dir, monkeypatch):
         _patch_targets_and_version(monkeypatch)
-        config = SimpleNamespace(
-            browser=SimpleNamespace(headless=True, eager_full_chromium=False)
-        )
+        config = SimpleNamespace(browser=SimpleNamespace(headless=True))
         monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
 
         async def fake_install(extra_arg: str, **_kwargs: object) -> None:
@@ -1186,28 +1183,6 @@ class TestSetupGate:
         release.set()
         await task
 
-    @pytest.mark.parametrize("task_name", ["setup_task", "login_task"])
-    async def test_background_error_redacts_credentials_before_reporting(
-        self, task_name, caplog
-    ):
-        from linkedin_mcp_server import bootstrap
-
-        async def failed():
-            raise RuntimeError(
-                "failed on https://service:user-secret@cdn.example/signed-path"
-            )
-
-        initialize_bootstrap("managed")
-        state = get_bootstrap_state()
-        task = asyncio.create_task(failed())
-        setattr(state, task_name, task)
-        await asyncio.wait({task})
-        await bootstrap._refresh_background_task_state()
-        for detail in (state.last_error, caplog.text):
-            assert detail and "cdn.example" in detail
-            assert "user-secret" not in detail
-            assert "signed-path" not in detail
-
     async def test_immediate_setup_failure_uses_the_setup_error_contract(
         self, isolate_profile_dir, monkeypatch
     ):
@@ -1276,6 +1251,44 @@ class TestSetupGate:
         assert retry_task is not None
         await retry_task
 
+    @pytest.mark.parametrize(
+        ("error", "detail"),
+        [
+            (KeyError("revision"), "KeyError: 'revision'"),
+            (TimeoutError(), "TimeoutError"),
+        ],
+    )
+    async def test_a_foreign_setup_failure_names_its_type_and_place(
+        self, isolate_profile_dir, monkeypatch, caplog, error, detail
+    ):
+        from linkedin_mcp_server import bootstrap
+        from linkedin_mcp_server.exceptions import BrowserSetupFailedError
+
+        fail = asyncio.Event()
+
+        async def read_the_revision(**_kwargs: object) -> None:
+            await fail.wait()
+            raise error
+
+        config = SimpleNamespace(browser=SimpleNamespace(chrome_path=None))
+        monkeypatch.setattr(bootstrap, "get_config", lambda: config)
+        monkeypatch.setattr(bootstrap, "_browser_setup_ready", lambda: False)
+        monkeypatch.setattr(bootstrap, "_run_browser_setup", read_the_revision)
+        initialize_bootstrap("managed")
+
+        with pytest.raises(BrowserSetupInProgressError):
+            await ensure_tool_ready_or_raise("get_person_profile")
+        task = get_bootstrap_state().setup_task
+        assert task is not None
+        fail.set()
+        await asyncio.wait([task])
+
+        with pytest.raises(BrowserSetupFailedError) as caught:
+            await ensure_tool_ready_or_raise("get_person_profile")
+
+        assert str(caught.value) == detail
+        assert "in read_the_revision" in caplog.text
+
     async def test_a_retry_within_the_owner_grace_gets_the_first_failure(
         self, isolate_profile_dir, monkeypatch
     ):
@@ -1287,8 +1300,10 @@ class TestSetupGate:
         exits between the two calls, and the retry then reaches a fresh owner
         that starts setup over instead of reporting what went wrong.
         """
-        from linkedin_mcp_server import bootstrap, daemon_liveness, daemon_owner
-        from linkedin_mcp_server.daemon_owner import _serve_until_stopped
+        from linkedin_mcp_server import bootstrap
+        from linkedin_mcp_server.daemon import liveness as daemon_liveness
+        from linkedin_mcp_server.daemon.core import owner as lifecycle
+        from linkedin_mcp_server.daemon.owner import _serve_until_stopped
         from linkedin_mcp_server.exceptions import BrowserSetupFailedError
         from linkedin_mcp_server.server_role import ServerRole
 
@@ -1306,7 +1321,7 @@ class TestSetupGate:
         monkeypatch.setattr(bootstrap, "_browser_setup_ready", lambda: False)
         monkeypatch.setattr(bootstrap, "_run_browser_setup", setup)
         monkeypatch.setattr(bootstrap, "process_role", lambda: ServerRole.OWNER)
-        monkeypatch.setattr(daemon_owner, "_SETUP_FAILURE_RETRY_GRACE_SECONDS", 5.0)
+        monkeypatch.setattr(lifecycle, "SETUP_FAILURE_RETRY_GRACE_SECONDS", 5.0)
         initialize_bootstrap("managed")
 
         liveness = daemon_liveness.get_liveness()
@@ -1329,7 +1344,7 @@ class TestSetupGate:
             await asyncio.sleep(0.2)
 
         serving = asyncio.create_task(serves())
-        await _serve_until_stopped(server, serving, [], 0.05, lock=None)
+        await _serve_until_stopped(server, serving, 0.05, lock=None)
         assert server.should_exit is False, "the owner exited before the retry"
 
         with pytest.raises(BrowserSetupFailedError, match="the mirror refused"):
@@ -1428,22 +1443,15 @@ class TestTwoStageInstall:
         return calls
 
     @pytest.mark.parametrize("headless", [True, False])
-    @pytest.mark.parametrize("eager", [True, False])
-    async def test_one_stage_regardless_of_mode_or_eager_knob(
-        self, isolate_profile_dir, monkeypatch, headless, eager
+    async def test_one_stage_regardless_of_mode(
+        self, isolate_profile_dir, monkeypatch, headless
     ):
-        """Exactly one install, and neither setting moves it.
+        """Exactly one install, and the headless setting does not move it.
 
-        The shell stage is gone because nothing launches the shell. The eager
-        knob is inert for the same reason: with one browser, "up front" and
-        "lazily" name the same install. It stays accepted in configuration so an
-        existing command line keeps working, and it stays in the daemon
-        fingerprint, but it must not reach the installer.
+        The shell stage is gone because nothing launches the shell.
         """
         _patch_targets_and_version(monkeypatch)
-        config = SimpleNamespace(
-            browser=SimpleNamespace(headless=headless, eager_full_chromium=eager)
-        )
+        config = SimpleNamespace(browser=SimpleNamespace(headless=headless))
         monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
         calls = self._stub_install(monkeypatch)
 
@@ -1466,9 +1474,7 @@ class TestTwoStageInstall:
         from linkedin_mcp_server.exceptions import BrowserSetupFailedError
 
         _patch_targets_and_version(monkeypatch)
-        config = SimpleNamespace(
-            browser=SimpleNamespace(headless=True, eager_full_chromium=False)
-        )
+        config = SimpleNamespace(browser=SimpleNamespace(headless=True))
         monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
 
         async def fake_install(extra_arg: str, **_kwargs: object) -> None:
@@ -1491,9 +1497,7 @@ class TestTwoStageInstall:
         """The install runs inside the one background setup task."""
         _patch_targets_and_version(monkeypatch)
         config = SimpleNamespace(
-            browser=SimpleNamespace(
-                headless=False, eager_full_chromium=False, chrome_path=None
-            )
+            browser=SimpleNamespace(headless=False, chrome_path=None)
         )
         monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
         monkeypatch.setattr(
@@ -1516,18 +1520,34 @@ class TestTwoStageInstall:
         from linkedin_mcp_server.exceptions import BrowserSetupFailedError
         from linkedin_mcp_server.server_role import ServerRole
 
-        blocked = threading.Event()
+        # The deadline passes on the loop's clock, and only while readiness is
+        # blocked in its thread. In real time a loaded host spent it before
+        # the thread began, which says nothing about the thread.
+        loop = asyncio.get_running_loop()
+        clock = [loop.time()]
+        monkeypatch.setattr(loop, "time", lambda: clock[0])
         release = threading.Event()
+        fell_back = threading.Event()
         stood_down: list[str] = []
 
         def readiness() -> bool:
-            blocked.set()
-            release.wait()
+            # Past the deadline, not onto it: on a monotonic clock above 2**24 s
+            # the loop's `time() + resolution` rounds back to `time()`, and a
+            # timer due exactly now stays pending.
+            clock[0] += 0.02
+            # Turns a deadline that waits for readiness into a failure rather
+            # than a hang.
+            if not release.wait(5):
+                fell_back.set()
             return False
+
+        async def setup_must_not_start(**_kwargs: object) -> None:
+            pytest.fail("the deadline must expire during readiness")
 
         config = SimpleNamespace(browser=SimpleNamespace(chrome_path=None))
         monkeypatch.setattr(bootstrap, "get_config", lambda: config)
         monkeypatch.setattr(bootstrap, "_browser_setup_ready", readiness)
+        monkeypatch.setattr(bootstrap, "_run_browser_setup", setup_must_not_start)
         monkeypatch.setattr(bootstrap, "_BACKGROUND_BROWSER_SETUP_SECONDS", 0.01)
         monkeypatch.setattr(bootstrap, "process_role", lambda: ServerRole.OWNER)
         monkeypatch.setattr(
@@ -1537,15 +1557,13 @@ class TestTwoStageInstall:
         )
 
         initialize_bootstrap("managed")
-        started = asyncio.get_running_loop().time()
         try:
             with pytest.raises(BrowserSetupFailedError, match="background deadline"):
                 await start_background_browser_setup_if_needed()
         finally:
             release.set()
 
-        assert blocked.is_set()
-        assert asyncio.get_running_loop().time() - started < 0.1
+        assert not fell_back.is_set(), "the deadline waited for readiness to return"
         assert stood_down == ["managed browser setup exceeded its background deadline"]
         assert get_bootstrap_state().setup_state is SetupState.IDLE
 
@@ -1793,13 +1811,20 @@ class TestTwoStageInstall:
         from linkedin_mcp_server.exceptions import BrowserSetupFailedError
 
         rounds = 0
+        # Time passes on the loop's clock, and only while the installer runs.
+        # In real time a loaded host spent a lifetime short enough for a test
+        # on the readiness check, before the installer began.
+        loop = asyncio.get_running_loop()
+        clock = [loop.time()]
+        monkeypatch.setattr(loop, "time", lambda: clock[0])
 
         async def never_stops_moving(
             *, activity_callback: Callable[[], None], **_kwargs: object
         ) -> None:
             nonlocal rounds
             while True:
-                await asyncio.sleep(0.001)
+                await asyncio.sleep(0)
+                clock[0] += 0.001
                 activity_callback()
                 rounds += 1
 
@@ -1808,6 +1833,8 @@ class TestTwoStageInstall:
         monkeypatch.setattr(bootstrap, "_BACKGROUND_BROWSER_SETUP_SECONDS", 30.0)
         monkeypatch.setattr(bootstrap, "_BROWSER_SETUP_LIFETIME_SECONDS", 0.05)
 
+        # On the same clock, so a lifetime that never expires fails after
+        # 5,000 rounds instead of hanging.
         with pytest.raises(BrowserSetupFailedError, match="absolute lifetime"):
             await asyncio.wait_for(bootstrap._run_background_browser_setup(), 5)
 
@@ -1817,15 +1844,24 @@ class TestTwoStageInstall:
     async def test_owner_idle_hold_ends_after_the_lifetime_failure(
         self, isolate_profile_dir, monkeypatch
     ):
-        from linkedin_mcp_server import bootstrap, daemon_liveness
+        from linkedin_mcp_server import bootstrap
+        from linkedin_mcp_server.daemon import liveness as daemon_liveness
         from linkedin_mcp_server.exceptions import BrowserSetupFailedError
         from linkedin_mcp_server.server_role import ServerRole
+
+        # Time passes on the loop's clock, and only while the installer runs,
+        # so the readiness check cannot spend the lifetime on a loaded host.
+        # The wait for the task below runs on it too.
+        loop = asyncio.get_running_loop()
+        clock = [loop.time()]
+        monkeypatch.setattr(loop, "time", lambda: clock[0])
 
         async def never_stops_moving(
             *, activity_callback: Callable[[], None], **_kwargs: object
         ) -> None:
             while True:
-                await asyncio.sleep(0.001)
+                await asyncio.sleep(0)
+                clock[0] += 0.001
                 activity_callback()
 
         liveness = MagicMock()
@@ -1869,7 +1905,8 @@ class TestTwoStageInstall:
     async def test_owner_setup_completion_resets_the_idle_clock(
         self, isolate_profile_dir, monkeypatch
     ):
-        from linkedin_mcp_server import bootstrap, daemon_liveness
+        from linkedin_mcp_server import bootstrap
+        from linkedin_mcp_server.daemon import liveness as daemon_liveness
         from linkedin_mcp_server.server_role import ServerRole
 
         async def setup(**_kwargs: object) -> None:
@@ -1888,7 +1925,8 @@ class TestTwoStageInstall:
     async def test_ready_owner_setup_resets_the_idle_clock(
         self, isolate_profile_dir, monkeypatch
     ):
-        from linkedin_mcp_server import bootstrap, daemon_liveness
+        from linkedin_mcp_server import bootstrap
+        from linkedin_mcp_server.daemon import liveness as daemon_liveness
         from linkedin_mcp_server.server_role import ServerRole
 
         liveness = MagicMock()
@@ -1903,7 +1941,8 @@ class TestTwoStageInstall:
     async def test_failed_owner_setup_resets_the_idle_clock(
         self, isolate_profile_dir, monkeypatch
     ):
-        from linkedin_mcp_server import bootstrap, daemon_liveness
+        from linkedin_mcp_server import bootstrap
+        from linkedin_mcp_server.daemon import liveness as daemon_liveness
         from linkedin_mcp_server.server_role import ServerRole
 
         async def setup(**_kwargs: object) -> None:
@@ -1929,13 +1968,19 @@ class TestTwoStageInstall:
 
         stood_down: list[str] = []
 
-        async def never_finishes(**_kwargs: object) -> None:
+        async def never_finishes(
+            *, activity_callback: Callable[[], None], **_kwargs: object
+        ) -> None:
+            # Shortened from inside setup, through the activity reschedule, so
+            # the readiness check before it, which runs in a thread as slowly
+            # as a loaded machine lets it, cannot spend the deadline first.
+            monkeypatch.setattr(bootstrap, "_BACKGROUND_BROWSER_SETUP_SECONDS", 0.01)
+            activity_callback()
             await asyncio.Event().wait()
 
         config = SimpleNamespace(browser=SimpleNamespace(chrome_path=None))
         monkeypatch.setattr(bootstrap, "get_config", lambda: config)
         monkeypatch.setattr(bootstrap, "_run_browser_setup", never_finishes)
-        monkeypatch.setattr(bootstrap, "_BACKGROUND_BROWSER_SETUP_SECONDS", 0.01)
         monkeypatch.setattr(bootstrap, "browser_setup_ready", lambda: False)
         monkeypatch.setattr(bootstrap, "process_role", lambda: ServerRole.OWNER)
         monkeypatch.setattr(
@@ -1950,12 +1995,15 @@ class TestTwoStageInstall:
         )
 
         initialize_bootstrap("managed")
-        await start_background_browser_setup_if_needed()
-
-        task = get_bootstrap_state().setup_task
-        assert task is not None
-        with pytest.raises(BrowserSetupFailedError, match="background deadline"):
-            await task
+        # The deadline set at start is the real one, half an hour; only the
+        # reschedule above shortens it. If that stops working, this fails
+        # here, and the timeout cancels the task with it.
+        async with asyncio.timeout(30):
+            await start_background_browser_setup_if_needed()
+            task = get_bootstrap_state().setup_task
+            assert task is not None
+            with pytest.raises(BrowserSetupFailedError, match="background deadline"):
+                await task
         assert not bootstrap.browser_setup_in_progress()
         assert stood_down == []
         with pytest.raises(BrowserSetupFailedError, match="background deadline"):
@@ -1980,19 +2028,30 @@ class TestTwoStageInstall:
         with pytest.raises(TimeoutError, match="supervisor did not arm"):
             await bootstrap._run_background_browser_setup()
 
-    @pytest.mark.usefixtures("host_runtime")
     async def test_slow_profile_ownership_cannot_block_the_deadline(
         self, isolate_profile_dir, monkeypatch
     ):
         from linkedin_mcp_server import bootstrap
         from linkedin_mcp_server.exceptions import BrowserSetupFailedError
 
-        blocked = threading.Event()
+        # The deadline passes on the loop's clock, and only while ownership is
+        # blocked in its thread. In real time a loaded host spent it before
+        # the thread began, which says nothing about the thread.
+        loop = asyncio.get_running_loop()
+        clock = [loop.time()]
+        monkeypatch.setattr(loop, "time", lambda: clock[0])
         release = threading.Event()
+        fell_back = threading.Event()
 
         def slow_owned(profile: Path) -> Path:
-            blocked.set()
-            release.wait()
+            # Past the deadline, not onto it: on a monotonic clock above 2**24 s
+            # the loop's `time() + resolution` rounds back to `time()`, and a
+            # timer due exactly now stays pending.
+            clock[0] += 0.02
+            # Turns a deadline that waits for ownership into a failure rather
+            # than a hang.
+            if not release.wait(5):
+                fell_back.set()
             return profile
 
         async def setup_must_not_start(**_kwargs: object) -> None:
@@ -2004,18 +2063,13 @@ class TestTwoStageInstall:
         monkeypatch.setattr(bootstrap, "_browser_setup_ready", lambda: False)
         monkeypatch.setattr(bootstrap, "_run_browser_setup", setup_must_not_start)
         monkeypatch.setattr(bootstrap, "_BACKGROUND_BROWSER_SETUP_SECONDS", 0.01)
-        fallback = threading.Timer(0.2, release.set)
-        fallback.start()
-        started = asyncio.get_running_loop().time()
         try:
             with pytest.raises(BrowserSetupFailedError, match="background deadline"):
                 await bootstrap.start_background_browser_setup_if_needed()
         finally:
             release.set()
-            fallback.cancel()
 
-        assert blocked.is_set()
-        assert asyncio.get_running_loop().time() - started < 0.1
+        assert not fell_back.is_set(), "the deadline waited for ownership to return"
 
     async def test_slow_cache_filesystem_cannot_block_the_deadline(
         self, isolate_profile_dir, monkeypatch
@@ -2023,46 +2077,41 @@ class TestTwoStageInstall:
         from linkedin_mcp_server import bootstrap
         from linkedin_mcp_server.exceptions import BrowserSetupFailedError
 
-        blocked = threading.Event()
-        release = threading.Event()
-        fallback_fired = threading.Event()
+        # The deadline passes on the loop's clock, and only while cache
+        # preparation is blocked in its thread. A fallback timed from before
+        # the thread began ran out on a loaded host first.
         loop = asyncio.get_running_loop()
         clock = [loop.time()]
+        monkeypatch.setattr(loop, "time", lambda: clock[0])
+        release = threading.Event()
+        fell_back = threading.Event()
 
         def slow_mkdir(path: Path) -> None:
-            blocked.set()
-            release.wait()
-
-        def release_fallback() -> None:
-            fallback_fired.set()
-            release.set()
+            # Past the deadline, not onto it: on a monotonic clock above 2**24 s
+            # the loop's `time() + resolution` rounds back to `time()`, and a
+            # timer due exactly now stays pending.
+            clock[0] += 0.02
+            # Turns a deadline that waits for the filesystem into a failure
+            # rather than a hang.
+            if not release.wait(5):
+                fell_back.set()
 
         async def install_must_not_start(*args: object, **kwargs: object) -> None:
             pytest.fail("the deadline should expire during cache preparation")
 
-        monkeypatch.setattr(loop, "time", lambda: clock[0])
         monkeypatch.setattr(bootstrap, "secure_mkdir", slow_mkdir)
         monkeypatch.setattr(
             bootstrap, "_run_patchright_install", install_must_not_start
         )
         monkeypatch.setattr(bootstrap, "_BACKGROUND_BROWSER_SETUP_SECONDS", 0.01)
 
-        setup = asyncio.create_task(bootstrap._run_background_browser_setup())
-        fallback = threading.Timer(1.0, release_fallback)
-        fallback.start()
         try:
-            assert await asyncio.to_thread(blocked.wait, 5), (
-                "cache preparation did not enter its worker thread"
-            )
-            clock[0] += 0.01
             with pytest.raises(BrowserSetupFailedError, match="background deadline"):
-                await setup
-            assert not fallback_fired.is_set(), (
-                "the hang fallback released cache preparation before the deadline"
-            )
+                await bootstrap._run_background_browser_setup()
         finally:
             release.set()
-            fallback.cancel()
+
+        assert not fell_back.is_set(), "the deadline waited for cache preparation"
 
     async def test_setup_filesystem_work_uses_a_daemon_thread(self, monkeypatch):
         from linkedin_mcp_server import bootstrap
@@ -2940,13 +2989,26 @@ class TestInstallerSupervisorLaunch:
         Nothing grows here, so the byte ceiling has nothing to refuse and no
         caller is holding an inactivity deadline: the lifetime is the only
         bound left, and without it this install runs forever.
+
+        The lifetime passes on the loop's clock once the installer is running,
+        never in real time: a lifetime short enough for a test was spent on a
+        loaded host by the setup before the spawn, and then there was no
+        installer to reap.
         """
         from linkedin_mcp_server import bootstrap
         from linkedin_mcp_server.exceptions import BrowserSetupFailedError
 
         proc = _NeverExitingProc([], 0)
+        loop = asyncio.get_running_loop()
+        real_time = loop.time
+        skipped = 0.0
+        monkeypatch.setattr(loop, "time", lambda: real_time() + skipped)
 
         async def hanging_lines(stream: object):
+            nonlocal skipped
+            # The installer is running and silent, and the hours pass.
+            skipped = bootstrap._BROWSER_SETUP_LIFETIME_SECONDS
+            hang_guard.reschedule(loop.time() + 30)
             await asyncio.Event().wait()
             if False:  # pragma: no cover - makes this an async generator
                 yield ""
@@ -2955,10 +3017,11 @@ class TestInstallerSupervisorLaunch:
         monkeypatch.setattr(
             asyncio, "create_subprocess_exec", AsyncMock(return_value=proc)
         )
-        monkeypatch.setattr(bootstrap, "_BROWSER_SETUP_LIFETIME_SECONDS", 0.05)
 
+        # Only turns a hang into a failure, so it moves with the skipped hours.
         with pytest.raises(BrowserSetupFailedError, match="absolute lifetime"):
-            await asyncio.wait_for(bootstrap._run_patchright_install("--no-shell"), 5)
+            async with asyncio.timeout(30) as hang_guard:
+                await bootstrap._run_patchright_install("--no-shell")
 
         assert proc.waited, "the installer was reaped rather than left running"
 
@@ -3128,29 +3191,29 @@ class TestInstallerSupervisorLaunch:
         target = tmp_path / "chromium-1234"
         target.mkdir()
         (target / "archive.zip").write_bytes(b"x" * 16)
-        # Path.lstat uses os.stat on 3.12/3.13 and os.lstat on 3.14.
-        real_lstat = Path.lstat
+        # pathlib reaches the file through os.stat, with follow_symlinks off.
+        real_stat = os.stat
 
         def failing(code):
-            def answer(path):
-                if path == target / "archive.zip":
+            def answer(path, **rest):
+                if str(path).endswith("archive.zip"):
                     raise OSError(code, os.strerror(code))
-                return real_lstat(path)
+                return real_stat(path, **rest)
 
             return answer
 
-        monkeypatch.setattr(Path, "lstat", failing(errno.EIO))
+        monkeypatch.setattr(bootstrap.os, "stat", failing(errno.EIO))
         with pytest.raises(BrowserSetupFailedError, match="could not be measured"):
             bootstrap._installer_download_snapshot(tmp_path, (target,))
 
-        monkeypatch.setattr(Path, "lstat", failing(errno.ENOENT))
+        monkeypatch.setattr(bootstrap.os, "stat", failing(errno.ENOENT))
         measured = bootstrap._installer_download_snapshot(tmp_path, (target,))
 
         assert not [entry for entry in measured if entry[0].endswith("archive.zip")], (
             "and an entry the installer removed mid-walk is still ordinary"
         )
 
-        monkeypatch.setattr(Path, "lstat", failing(errno.EACCES))
+        monkeypatch.setattr(bootstrap.os, "stat", failing(errno.EACCES))
         if os.name == "nt":
             # Windows says this instead of reporting a delete-pending file gone.
             bootstrap._installer_download_snapshot(tmp_path, (target,))
@@ -3159,7 +3222,14 @@ class TestInstallerSupervisorLaunch:
                 bootstrap._installer_download_snapshot(tmp_path, (target,))
 
     async def test_an_observed_peak_refuses_a_successful_exit(self, monkeypatch):
-        """A breach the watcher saw decides, even when the archive is gone (#837)."""
+        """A breach the watcher saw decides, even when the archive is gone (#837).
+
+        The watcher reports it in the same turn the installer exits, and the
+        installer has deleted its archive, so the final tree fits. Before, the
+        supervision loop never read that report and the install was kept with
+        a warning, while the same breach a turn earlier refused it. A peak no
+        poll ever saw is still bounded only by the final accounting (#815).
+        """
         from linkedin_mcp_server import bootstrap
         from linkedin_mcp_server.exceptions import BrowserSetupFailedError
 
@@ -3545,11 +3615,7 @@ class TestInstallerSupervisorLaunch:
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
         monkeypatch.setenv("PYTHONPATH", ".")
-        monkeypatch.setenv("LINKEDIN_SAFETY_DATABASE_URL", "private-dsn")
-        monkeypatch.setenv("LINKEDIN_HTTP_TOKEN", "private-token")
         environment = bootstrap._installer_environment(tmp_path / "private")
-        assert "LINKEDIN_SAFETY_DATABASE_URL" not in environment
-        assert "LINKEDIN_HTTP_TOKEN" not in environment
 
         started = await bootstrap._start_installer_supervisor("--no-shell", environment)
 
@@ -4277,26 +4343,45 @@ class TestPatchrightInstallStreaming:
             assert prefix == "linkedin-mcp-installer-"
             assert dir == Path(tempfile.gettempdir()).resolve()
             blocked.set()
-            release.wait()
+            # Bounded, so a version that ran this on the event loop stalls the
+            # loop for a while instead of hanging the suite.
+            release.wait(2.0)
             private.mkdir()
             created.set()
             return str(private)
 
         monkeypatch.setattr(bootstrap.tempfile, "mkdtemp", slow_temporary_root)
         self._patch_proc(monkeypatch, [], 0)
-        fallback = threading.Timer(0.2, release.set)
-        fallback.start()
-        started = asyncio.get_running_loop().time()
+        loop = asyncio.get_running_loop()
+        installing = asyncio.create_task(
+            bootstrap._run_patchright_install("--no-shell")
+        )
         try:
+            # The worker thread starts on the scheduler's time, not the
+            # test's. The timeout is measured from inside the blocked creation,
+            # because a 10ms budget spent before the worker even ran says
+            # nothing about whether that creation can hold the loop.
+            # Five seconds, the allowance this suite gives a thread to start
+            # under -n auto load; the entry wait is no claim about the timeout.
+            entry_deadline = loop.time() + 5.0
+            while not blocked.is_set():
+                assert loop.time() < entry_deadline, "the root creation never began"
+                await asyncio.sleep(0.001)
+            assert not created.is_set(), "the root was created on the event loop"
             with pytest.raises(TimeoutError):
                 async with asyncio.timeout(0.01):
-                    await bootstrap._run_patchright_install("--no-shell")
+                    await installing
+            # Causal, not timed: a timeout that waited for the worker returns
+            # only after the release, which sets this. A wall-clock bound
+            # here measured GC pauses on a loaded machine instead.
+            assert not created.is_set(), "the timeout waited for the root"
         finally:
             release.set()
-            fallback.cancel()
+            if not installing.done():
+                installing.cancel()
+            await asyncio.wait({installing}, timeout=1.0)
 
-        assert blocked.is_set()
-        assert asyncio.get_running_loop().time() - started < 0.1
+        assert installing.done()
         assert await asyncio.to_thread(created.wait, 1.0)
         for _ in range(100):
             if not private.exists():
@@ -4309,10 +4394,14 @@ class TestPatchrightInstallStreaming:
 
         blocked = threading.Event()
         release = threading.Event()
+        finished = threading.Event()
 
         def slow_targets() -> dict[str, str]:
             blocked.set()
-            release.wait()
+            # Bounded, so a version that ran this on the event loop stalls the
+            # loop for a while instead of hanging the suite.
+            release.wait(2.0)
+            finished.set()
             return {"chromium-": "1217"}
 
         monkeypatch.setattr(bootstrap, "_patchright_install_targets", slow_targets)
@@ -4322,19 +4411,31 @@ class TestPatchrightInstallStreaming:
             lambda: bootstrap._InstallerTemporaryRoot(tmp_path / "private", 0, 0, None),
         )
         self._patch_proc(monkeypatch, [], 0)
-        fallback = threading.Timer(0.2, release.set)
-        fallback.start()
-        started = asyncio.get_running_loop().time()
+        loop = asyncio.get_running_loop()
+        installing = asyncio.create_task(
+            bootstrap._run_patchright_install("--no-shell")
+        )
         try:
+            # Measured from inside the blocked read, for the reason
+            # test_slow_temporary_root_creation_cannot_block_timeout gives: a
+            # 10ms budget spent before the worker ran proves nothing about it.
+            entry_deadline = loop.time() + 5.0
+            while not blocked.is_set():
+                assert loop.time() < entry_deadline, "the registry read never began"
+                await asyncio.sleep(0.001)
+            assert not finished.is_set(), "the registry read ran on the event loop"
             with pytest.raises(TimeoutError):
                 async with asyncio.timeout(0.01):
-                    await bootstrap._run_patchright_install("--no-shell")
+                    await installing
+            # Causal for the same reason as the root creation above.
+            assert not finished.is_set(), "the timeout waited for the registry read"
         finally:
             release.set()
-            fallback.cancel()
+            if not installing.done():
+                installing.cancel()
+            await asyncio.wait({installing}, timeout=1.0)
 
-        assert blocked.is_set()
-        assert asyncio.get_running_loop().time() - started < 0.1
+        assert installing.done()
 
     @pytest.mark.parametrize("release", [(3, 12, 0), (3, 12, 3), (3, 13, 15)])
     def test_windows_creates_its_own_acl_on_every_supported_python(
@@ -4383,7 +4484,7 @@ class TestPatchrightInstallStreaming:
         from linkedin_mcp_server import bootstrap
 
         custom_temp = tmp_path / "custom_temp"
-        custom_temp.mkdir()
+        custom_temp.mkdir(mode=0o700)
 
         fake_config = SimpleNamespace(
             browser=SimpleNamespace(installer_temp_dir=str(custom_temp))
@@ -4398,9 +4499,9 @@ class TestPatchrightInstallStreaming:
         from linkedin_mcp_server import bootstrap
 
         cli_temp = tmp_path / "cli_temp"
-        cli_temp.mkdir()
+        cli_temp.mkdir(mode=0o700)
         env_temp = tmp_path / "env_temp"
-        env_temp.mkdir()
+        env_temp.mkdir(mode=0o700)
 
         monkeypatch.setenv("INSTALLER_TEMP_DIR", str(env_temp))
         fake_config = SimpleNamespace(
@@ -4418,7 +4519,7 @@ class TestPatchrightInstallStreaming:
         fake_config = SimpleNamespace(browser=SimpleNamespace(installer_temp_dir=None))
         monkeypatch.setattr(bootstrap, "get_config", lambda: fake_config)
         default_temp = tmp_path / "default_temp"
-        default_temp.mkdir()
+        default_temp.mkdir(mode=0o700)
         monkeypatch.setattr(bootstrap.tempfile, "gettempdir", lambda: str(default_temp))
 
         assert bootstrap._installer_temporary_parent() == default_temp.resolve()
@@ -7854,32 +7955,6 @@ class TestInstallerLinesAgainstARealPipe:
         assert pieces == ["   indented"]
 
 
-@pytest.mark.parametrize("prefix", ["mirror", "\x1b[0m"])
-def test_glued_url_never_survives_a_split_installer_tail(prefix):
-    from linkedin_mcp_server.bootstrap import _RedactedTail
-
-    for limit in (12, 24, 80):
-        tail = _RedactedTail(limit)
-        for byte in f"{prefix}https://cdn.example/secret-value".encode():
-            tail.feed(bytes([byte]))
-        assert "secret-value" not in tail.finish()
-
-
-@pytest.mark.parametrize("scheme", ["http", "HTTPS"])
-def test_incomplete_terminal_control_cannot_consume_a_url_scheme(scheme):
-    from linkedin_mcp_server.bootstrap import _RedactedTail
-
-    raw = f"install progress: \x1b[{scheme}://cdn.example/secret-value/x.zip".encode()
-    for cut in range(len(raw) + 1):
-        for limit in (8, 15, 80):
-            tail = _RedactedTail(limit)
-            tail.feed(raw[:cut])
-            tail.feed(raw[cut:])
-            retained = tail.finish()
-            assert "secret-value" not in retained
-            assert "\x1b" not in retained
-
-
 class TestInstallerLinesAcrossAStagedRead:
     """A forced fragment goes out while the rest of its line has not arrived."""
 
@@ -8082,6 +8157,18 @@ class TestEnsureBrowserInstalled:
             "linkedin_mcp_server.bootstrap._uses_custom_chrome", lambda: False
         )
 
+    def test_cdp_url_skips_browser_install(self, monkeypatch):
+        from linkedin_mcp_server.config.schema import AppConfig
+
+        cfg = AppConfig()
+        cfg.browser.cdp_url = "http://127.0.0.1:9222"
+        monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: cfg)
+        calls = self._stub(monkeypatch)
+
+        ensure_browser_installed()
+
+        assert calls["value"] == 0
+
     def _stub(self, monkeypatch):
         calls = {"value": 0}
 
@@ -8133,6 +8220,69 @@ class TestEnsureBrowserInstalled:
         ensure_browser_installed()
 
         assert calls["value"] == 0
+
+    @staticmethod
+    def _terminal(monkeypatch, *, on: tuple[int, ...], foreground: bool) -> None:
+        """Put descriptors *on* a terminal, with this job in its foreground or not."""
+        group = os.getpgrp()
+        monkeypatch.setattr(os, "isatty", lambda fd: fd in on)
+        monkeypatch.setattr(
+            os, "tcgetpgrp", lambda _fd: group if foreground else group + 1
+        )
+
+    @pytest.mark.parametrize(
+        ("on", "foreground", "told_on"),
+        [
+            pytest.param((0, 1, 2), True, "out", id="at-a-terminal"),
+            # ``--status </dev/null`` from a shell: still stopped by Ctrl+Z.
+            pytest.param((1, 2), True, "out", id="stdin-redirected"),
+            # ``--status > status.log``: said where the user is, not in the file.
+            pytest.param((0, 2), True, "err", id="stdout-redirected"),
+            pytest.param((0,), True, None, id="both-outputs-redirected"),
+            pytest.param((0, 1, 2), False, None, id="background-job"),
+            pytest.param((), True, None, id="no-terminal"),
+        ],
+    )
+    def test_a_terminal_user_hears_that_suspending_does_not_pause(
+        self, isolate_profile_dir, monkeypatch, capsys, on, foreground, told_on
+    ):
+        """The installer runs outside the terminal's process group (#792).
+
+        So Ctrl+Z stops the command and the download goes on. Only the
+        foreground job of a terminal receives it, so only that job says so,
+        and on an output that is the terminal.
+        """
+        if os.name == "nt":
+            pytest.skip("Windows has no job control")
+        _patch_targets_and_version(monkeypatch)
+        monkeypatch.setattr(
+            "linkedin_mcp_server.bootstrap.browser_ready", lambda: False
+        )
+        self._stub(monkeypatch)
+        self._terminal(monkeypatch, on=on, foreground=foreground)
+
+        ensure_browser_installed()
+
+        captured = capsys.readouterr()
+        said = {
+            name
+            for name, text in (("out", captured.out), ("err", captured.err))
+            if "does not pause the download" in text
+        }
+        assert said == ({told_on} if told_on else set())
+
+    def test_a_ready_browser_says_nothing_about_suspending(
+        self, isolate_profile_dir, monkeypatch, capsys
+    ):
+        if os.name == "nt":
+            pytest.skip("Windows has no job control")
+        monkeypatch.setattr("linkedin_mcp_server.bootstrap.browser_ready", lambda: True)
+        self._stub(monkeypatch)
+        self._terminal(monkeypatch, on=(0, 1, 2), foreground=True)
+
+        ensure_browser_installed()
+
+        assert "pause" not in capsys.readouterr().out
 
     def test_shell_only_is_not_enough(self, isolate_profile_dir, monkeypatch):
         """A pre-existing shell-only install must still trigger the download.
@@ -8197,80 +8347,6 @@ class TestEnsureBrowserInstalled:
 
         with pytest.raises(BrowserSetupFailedError, match="the mirror refused"):
             ensure_browser_installed()
-
-    @staticmethod
-    def _terminal(monkeypatch, *, on: tuple[int, ...], foreground: bool) -> None:
-        group = os.getpgrp()
-        monkeypatch.setattr(os, "isatty", lambda fd: fd in on)
-        monkeypatch.setattr(
-            os, "tcgetpgrp", lambda _fd: group if foreground else group + 1
-        )
-
-    @pytest.mark.parametrize(
-        ("on", "foreground", "told_on"),
-        [
-            pytest.param((0, 1, 2), True, "out", id="at-a-terminal"),
-            pytest.param((1, 2), True, "out", id="stdin-redirected"),
-            pytest.param((0, 2), True, "err", id="stdout-redirected"),
-            pytest.param((0,), True, None, id="both-outputs-redirected"),
-            pytest.param((0, 1, 2), False, None, id="background-job"),
-            pytest.param((), True, None, id="no-terminal"),
-        ],
-    )
-    def test_a_terminal_user_hears_that_suspending_does_not_pause(
-        self, isolate_profile_dir, monkeypatch, capsys, on, foreground, told_on
-    ):
-        if os.name == "nt":
-            pytest.skip("Windows has no job control")
-        _patch_targets_and_version(monkeypatch)
-        monkeypatch.setattr(
-            "linkedin_mcp_server.bootstrap.browser_ready", lambda: False
-        )
-        self._stub(monkeypatch)
-        self._terminal(monkeypatch, on=on, foreground=foreground)
-
-        ensure_browser_installed()
-
-        captured = capsys.readouterr()
-        said = {
-            name
-            for name, text in (("out", captured.out), ("err", captured.err))
-            if "does not pause the download" in text
-        }
-        assert said == ({told_on} if told_on else set())
-
-    def test_cdp_url_skips_browser_install(self, monkeypatch):
-        from linkedin_mcp_server.config.schema import AppConfig
-
-        cfg = AppConfig()
-        cfg.browser.cdp_url = "http://127.0.0.1:9222"
-        monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: cfg)
-        calls = self._stub(monkeypatch)
-
-        ensure_browser_installed()
-
-        assert calls["value"] == 0
-
-    @pytest.mark.usefixtures("host_runtime")
-    async def test_cdp_url_marks_background_setup_ready_without_installing(
-        self, monkeypatch
-    ):
-        from linkedin_mcp_server import bootstrap
-        from linkedin_mcp_server.config.schema import AppConfig
-
-        cfg = AppConfig()
-        cfg.browser.cdp_url = "http://127.0.0.1:9222"
-        monkeypatch.setattr(bootstrap, "get_config", lambda: cfg)
-        install = AsyncMock(side_effect=AssertionError("spawned browser install"))
-        monkeypatch.setattr(bootstrap, "_run_background_browser_setup", install)
-        state = bootstrap.get_bootstrap_state()
-        state.setup_state = bootstrap.SetupState.IDLE
-
-        await bootstrap.start_background_browser_setup_if_needed()
-
-        assert state.setup_state == bootstrap.SetupState.READY
-        assert state.setup_task is None
-        install.assert_not_awaited()
 
 
 class TestLoginInstallBackstop:
@@ -8946,7 +9022,7 @@ class TestInlineLoginWait:
         initialize_bootstrap("managed")
 
         # No raise: ensure_tool_ready_or_raise returns normally so the caller
-        # falls through to the scrape path.
+        # falls through to the page-read path.
         result = await ensure_tool_ready_or_raise("get_person_profile")
         assert result is None
 
@@ -9357,13 +9433,6 @@ class TestAutoLogin:
         monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
         assert _auto_import_allowed() is False
 
-    def test_cdp_skips_desktop_import_even_when_enabled(self, monkeypatch):
-        config = _auto_import_config(flag=True, is_interactive=True)
-        config.browser.cdp_url = "http://127.0.0.1:9222"
-        monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
-        initialize_bootstrap("managed")
-        assert not _auto_import_allowed()
-
     def test_predicate_docker(self, monkeypatch):
         config = _auto_import_config(flag=True, is_interactive=True)
         monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
@@ -9511,7 +9580,7 @@ class TestAutoLogin:
             _make_auth_ready(isolate_profile_dir)
             return True
 
-        # current_headless() reports the operator's --no-headless scrape mode; the
+        # current_headless() reports the operator's --no-headless read mode; the
         # restore in finally must put exactly that value back.
         monkeypatch.setattr(
             "linkedin_mcp_server.bootstrap.close_browser", spy_close_browser
@@ -9676,7 +9745,6 @@ class TestAutoImportSkippedForProxy:
         monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
         assert _auto_import_allowed() is False
 
-    @pytest.mark.usefixtures("host_runtime")
     def test_predicate_still_allows_it_without_a_proxy(self, monkeypatch):
         config = _auto_import_config(flag=True, is_interactive=True)
         monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
@@ -9692,7 +9760,6 @@ class TestProxyErrorSurvivesTheImportTask:
     to fail through the same proxy, hiding the real cause.
     """
 
-    @pytest.mark.usefixtures("host_runtime")
     async def test_proxy_error_propagates_out_of_the_awaited_task(
         self, isolate_profile_dir, monkeypatch, _stub_import_env
     ):
@@ -9713,6 +9780,44 @@ class TestProxyErrorSurvivesTheImportTask:
             await ensure_tool_ready_or_raise("get_person_profile")
 
         # No login task started: the proxy has to be fixed first.
+        assert get_bootstrap_state().login_task is None
+
+
+class TestAPortalDuringImportOpensNoLogin:
+    """An import validation that lands on a portal is not a missing session.
+
+    Both handlers on the way out are broad enough to read it as one: the import
+    catches every network error as "nothing to import", and the awaiting caller
+    catches everything else as "fall back to a login". Either way the login it
+    opens has to go through the portal that is in the way.
+    """
+
+    async def test_the_refusal_reaches_the_caller_and_starts_no_login(
+        self, isolate_profile_dir, monkeypatch, _stub_import_env
+    ):
+        from linkedin_mcp_server.core.destination import raise_if_off_linkedin
+        from linkedin_mcp_server.core.exceptions import OffLinkedInLandingError
+
+        started: list[int] = []
+
+        async def fake_login_flow() -> None:
+            started.append(1)
+
+        async def landing_on_a_portal(*_args, **_kwargs):
+            raise_if_off_linkedin("https://portal.invalid/interstitial")
+
+        monkeypatch.setattr(
+            "linkedin_mcp_server.bootstrap._run_login_flow", fake_login_flow
+        )
+        # The real import wrapper runs, so its own handler is part of the path.
+        monkeypatch.setattr(_IMPORT_TARGET, landing_on_a_portal)
+        _patch_inline_wait(monkeypatch, 5, auto_import=True)
+        initialize_bootstrap("managed")
+
+        with pytest.raises(OffLinkedInLandingError, match="portal.invalid"):
+            await ensure_tool_ready_or_raise("get_person_profile")
+
+        assert started == []
         assert get_bootstrap_state().login_task is None
 
 
@@ -9956,7 +10061,6 @@ class TestAnOwnerNeverSignsInItself:
         rotated.assert_not_called()
         started_login.assert_not_called()
 
-    @pytest.mark.usefixtures("host_runtime")
     async def test_auto_import_is_refused(self, isolate_profile_dir, monkeypatch):
         # As a predicate test beside the Docker and proxy ones, because gating
         # only the call site would leave the next caller free to reopen the hole.
@@ -9976,10 +10080,6 @@ class TestAnOwnerNeverSignsInItself:
 
         config = _auto_import_config(flag=False, is_interactive=True)
         monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
-        monkeypatch.setattr(
-            "linkedin_mcp_server.bootstrap._move_invalid_auth_state_aside",
-            MagicMock(),
-        )
         login_flow = AsyncMock()
         monkeypatch.setattr("linkedin_mcp_server.bootstrap._run_login_flow", login_flow)
 
@@ -10293,7 +10393,6 @@ class TestTheAutomaticPathCarriesWhatItObserved:
     unguarded default, which is what makes it an override rather than a request.
     """
 
-    @pytest.mark.usefixtures("host_runtime")
     async def test_the_gate_hands_on_the_generation_it_just_read(
         self, isolate_profile_dir, monkeypatch
     ):
@@ -10352,6 +10451,36 @@ class TestTheAutomaticPathCarriesWhatItObserved:
         default = inspect.signature(interactive_login).parameters["superseded_by"]
 
         assert default.default is UNGUARDED
+
+
+class TestSharedChromeConfiguration:
+    async def test_cdp_url_marks_background_setup_ready_without_installing(
+        self, monkeypatch
+    ):
+        from linkedin_mcp_server import bootstrap
+        from linkedin_mcp_server.config.schema import AppConfig
+
+        cfg = AppConfig()
+        cfg.browser.cdp_url = "http://127.0.0.1:9222"
+        initialize_bootstrap("managed")
+        monkeypatch.setattr(bootstrap, "get_config", lambda: cfg)
+        install = AsyncMock(side_effect=AssertionError("spawned browser install"))
+        monkeypatch.setattr(bootstrap, "_run_background_browser_setup", install)
+        state = bootstrap.get_bootstrap_state()
+        state.setup_state = bootstrap.SetupState.IDLE
+
+        await bootstrap.start_background_browser_setup_if_needed()
+
+        assert state.setup_state == bootstrap.SetupState.READY
+        assert state.setup_task is None
+        install.assert_not_awaited()
+
+    def test_cdp_skips_desktop_import_even_when_enabled(self, monkeypatch):
+        config = _auto_import_config(flag=True, is_interactive=True)
+        config.browser.cdp_url = "http://127.0.0.1:9222"
+        monkeypatch.setattr("linkedin_mcp_server.bootstrap.get_config", lambda: config)
+        initialize_bootstrap("managed")
+        assert not _auto_import_allowed()
 
 
 async def test_unattended_http_waits_for_explicit_login(

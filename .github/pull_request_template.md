@@ -6,9 +6,11 @@
 
 -
 
+<!-- Changed a rendered page? Add Before and After shots of each changed section; see docs/pr-media.md. -->
+
 ## Synthetic prompt
 
 >
 
-<!-- CI accepts "Generated with <model>" with or without a final period. Prefer the detailed form below, which requires its final period. A harness is the coding-agent runtime that invokes the model and tools, such as Claude Code or Codex CLI; add an outer host or wrapper with optional "via <host>", for example "in Claude Code via T3 Code". -->
-Generated with [model] for [job] in [harness].
+<!-- CI requires this last line to name each job with its model and the model's reasoning effort, the tool, and the host, and to end with a period. A tool is the coding-agent runtime, such as Claude Code or Codex CLI. The host is the app that ran it, such as T3 Code. Write names as their makers do; an operating system is not a host. Example: "Implemented with Claude Opus 5.5 (xhigh) in Claude Code via T3 Code." -->
+[job] with [model] ([effort]) in [tool] via [host].

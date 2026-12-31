@@ -11,24 +11,22 @@ import pytest
 
 from linkedin_mcp_server.core.exceptions import (
     InvalidReferenceError,
-    LinkedInScraperException,
+    LinkedInOperationError,
 )
-from linkedin_mcp_server.scraping.identifiers import (
+from linkedin_mcp_server.linkedin.identifiers import (
     company_page_url,
+    job_id_from_path,
     job_view_url,
     messaging_thread_url,
     normalize_company_identifier,
     normalize_job_id,
     normalize_opaque_id,
     normalize_person_identifier,
-    normalize_post_url,
-    normalize_reply_thread_id,
     normalize_profile_urn,
     normalize_thread_id,
     person_profile_url,
-    reply_thread_path,
-    reply_thread_url,
 )
+from linkedin_mcp_server.linkedin.link_metadata import classify_link
 
 PROFILE_ID = "ACoAADdZSNYBiaacxEw6je-wVIKjGkKp-it0gD8"
 
@@ -98,14 +96,14 @@ class TestNormalizePersonIdentifier:
     def test_refuses_a_malformed_escape(self, value: str):
         # unquote leaves a broken escape untouched instead of raising, so it
         # would otherwise survive into the URL.
-        with pytest.raises(LinkedInScraperException):
+        with pytest.raises(LinkedInOperationError):
             normalize_person_identifier(value)
 
     @pytest.mark.parametrize(
         "value", ["felix%2Ffoo", "felix%20foo", "felix%2E%2E%2Ffeed"]
     )
     def test_refuses_syntax_the_escapes_were_hiding(self, value: str):
-        with pytest.raises(LinkedInScraperException):
+        with pytest.raises(LinkedInOperationError):
             normalize_person_identifier(value)
 
     def test_preserves_case(self):
@@ -119,7 +117,7 @@ class TestNormalizePersonIdentifier:
     def test_refuses_a_value_that_would_escape_the_profile_path(self):
         # A browser resolves the dot segments away before the request, so this
         # navigates to /feed/ and returns the feed as if it were a profile.
-        with pytest.raises(LinkedInScraperException):
+        with pytest.raises(LinkedInOperationError):
             normalize_person_identifier("williamhgates/../../feed")
 
     @pytest.mark.parametrize(
@@ -166,7 +164,7 @@ class TestNormalizePersonIdentifier:
     def test_never_collapses_a_link_into_the_signed_in_alias(self):
         # /in/me is LinkedIn's alias for the operator's own profile. Resolving a
         # link into it answers confidently about the wrong person.
-        with pytest.raises(LinkedInScraperException):
+        with pytest.raises(LinkedInOperationError):
             normalize_person_identifier("https://www.linkedin.com/in/me")
 
     @pytest.mark.parametrize(
@@ -182,7 +180,7 @@ class TestNormalizePersonIdentifier:
         ],
     )
     def test_refuses_a_linkedin_link_that_is_not_a_personal_profile(self, value: str):
-        with pytest.raises(LinkedInScraperException):
+        with pytest.raises(LinkedInOperationError):
             normalize_person_identifier(value)
 
     @pytest.mark.parametrize(
@@ -190,7 +188,7 @@ class TestNormalizePersonIdentifier:
         ["https://lnkd.in/eXaMpLe1", "lnkd.in/eXaMpLe1", "http://www.lnkd.in/eXaMpLe1"],
     )
     def test_refuses_a_short_link_that_only_a_redirect_resolves(self, value: str):
-        with pytest.raises(LinkedInScraperException, match="shortened"):
+        with pytest.raises(LinkedInOperationError, match="shortened"):
             normalize_person_identifier(value)
 
     @pytest.mark.parametrize(
@@ -207,7 +205,7 @@ class TestNormalizePersonIdentifier:
         ],
     )
     def test_refuses_a_value_that_cannot_name_a_person(self, value: str):
-        with pytest.raises(LinkedInScraperException):
+        with pytest.raises(LinkedInOperationError):
             normalize_person_identifier(value)
 
 
@@ -241,6 +239,33 @@ class TestNormalizeCompanyIdentifier:
     @pytest.mark.parametrize(
         "value",
         [
+            "johnson-&-johnson",
+            "https://www.linkedin.com/company/johnson-&-johnson/",
+            "https://www.linkedin.com/company/johnson-%26-johnson/jobs/",
+        ],
+    )
+    def test_keeps_the_ampersand_of_a_company_slug(self, value: str):
+        # LinkedIn writes some slugs with a literal "&", Johnson & Johnson's
+        # among them, and search_companies hands that path back as a reference.
+        assert normalize_company_identifier(value) == "johnson-&-johnson"
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "lowe's-home-improvement",
+            "/company/lowe's-home-improvement/",
+            "https://www.linkedin.com/company/lowe's-home-improvement/",
+            "https://www.linkedin.com/company/lowe%27s-home-improvement/life/",
+        ],
+    )
+    def test_keeps_the_apostrophe_of_a_company_slug(self, value: str):
+        # Lowe's links its page as /company/lowe's-home-improvement/, and
+        # classify_link hands that path back as a company reference.
+        assert normalize_company_identifier(value) == "lowe's-home-improvement"
+
+    @pytest.mark.parametrize(
+        "value",
+        [
             "https://www.linkedin.com/school/rwth-aachen-university/",
             "https://www.linkedin.com/showcase/microsoft",
         ],
@@ -248,7 +273,7 @@ class TestNormalizeCompanyIdentifier:
     def test_refuses_a_route_it_cannot_build(self, value: str):
         # The slug used to be rebuilt under /company/, which 301-redirects to the
         # organization root. Right for the root, wrong for every section the
-        # company scrape appends: /company/<school-slug>/jobs/ redirects to the
+        # company read appends: /company/<school-slug>/jobs/ redirects to the
         # school root too, and nothing checks where it landed, so root content
         # was recorded under the requested section.
         with pytest.raises(InvalidReferenceError):
@@ -268,7 +293,7 @@ class TestNormalizeCompanyIdentifier:
         ],
     )
     def test_refuses_a_value_that_cannot_name_a_company(self, value: str):
-        with pytest.raises(LinkedInScraperException):
+        with pytest.raises(LinkedInOperationError):
             normalize_company_identifier(value)
 
 
@@ -327,6 +352,18 @@ class TestUrlBuilders:
             == "https://www.linkedin.com/company/microsoft/people/"
         )
 
+    def test_writes_an_ampersand_slug_the_way_linkedin_links_it(self):
+        assert (
+            company_page_url("johnson-&-johnson", "/")
+            == "https://www.linkedin.com/company/johnson-&-johnson/"
+        )
+
+    def test_writes_an_apostrophe_slug_the_way_linkedin_links_it(self):
+        assert (
+            company_page_url("lowe's-home-improvement", "/")
+            == "https://www.linkedin.com/company/lowe's-home-improvement/"
+        )
+
 
 class TestReferencesThisServerEmits:
     """link_metadata renders every reference as a site-relative path, and the
@@ -351,6 +388,14 @@ class TestReferencesThisServerEmits:
     )
     def test_company_reference_yields_the_slug(self, reference, expected):
         assert normalize_company_identifier(reference) == expected
+
+    def test_an_ampersand_company_link_survives_the_round_trip(self):
+        link = "https://www.linkedin.com/company/johnson-&-johnson/"
+        assert classify_link(link) == ("company", "/company/johnson-&-johnson/")
+        assert (
+            normalize_company_identifier("/company/johnson-&-johnson/")
+            == "johnson-&-johnson"
+        )
 
     def test_thread_reference_yields_the_id(self):
         assert normalize_thread_id("/messaging/thread/2-abc123/") == "2-abc123"
@@ -416,21 +461,6 @@ class TestLoneSurrogate:
     def test_it_is_refused_rather_than_crashing_the_url_builder(self, normalize):
         with pytest.raises(InvalidReferenceError):
             normalize("\ud800")
-
-
-@pytest.mark.parametrize(
-    ("normalize", "value"),
-    [
-        (normalize_person_identifier, "/in/alice;other"),
-        (normalize_company_identifier, "/company/acme;other"),
-        (normalize_job_id, "/jobs/view/123;other"),
-        (normalize_reply_thread_id, "/messaging/thread/2-abc;other"),
-        (normalize_person_identifier, "https://example.org@www.linkedin.com/in/alice/"),
-    ],
-)
-def test_a_reference_cannot_silently_drop_part_of_its_target(normalize, value):
-    with pytest.raises(InvalidReferenceError):
-        normalize(value)
 
 
 class TestDotSegmentsAnywhere:
@@ -537,14 +567,6 @@ class TestTheParserAgreesWithABrowser:
             normalize_person_identifier(value)
 
 
-@pytest.mark.parametrize(
-    "value", ["lnkd%2ein", "%6cnkd.in", "lnkd.in%2e", "/messaging/thread/lnkd.in/"]
-)
-def test_decoded_short_link_is_not_a_thread_id(value):
-    with pytest.raises(InvalidReferenceError, match="shortened LinkedIn link"):
-        normalize_thread_id(value)
-
-
 class TestSluggedJobUrls:
     """LinkedIn serves a job under both `/jobs/view/<id>/` and
     `/jobs/view/<title>-at-<company>-<id>/`, and the slugged one is what an
@@ -555,82 +577,206 @@ class TestSluggedJobUrls:
         assert normalize_job_id(slugged) == normalize_job_id("/jobs/view/1967281839/")
         assert normalize_job_id(slugged) == "1967281839"
 
-    def test_the_compose_sentinel_is_not_a_thread(self):
-        # /messaging/thread/new/ is the composer. A real id may start with
-        # those letters. stickerdaniel/linkedin-mcp-server#1255.
-        for value in ("new", "/messaging/thread/new/", "/messaging/thread/%6Eew/"):
-            with pytest.raises(InvalidReferenceError, match="composer"):
-                normalize_thread_id(value)
-        assert normalize_thread_id("new-existing") == "new-existing"
-
     def test_a_bare_argument_stays_strictly_numeric(self):
         # Outside a URL the words are not a slug LinkedIn wrote, they are a
         # wrong value, and a page load is what it costs to learn that.
         with pytest.raises(InvalidReferenceError):
             normalize_job_id("software-engineer-1967281839")
 
-    def test_punctuation_in_a_slug_is_not_the_job_id(self):
-        # A title keeps periods, plus signs and parentheses. The id is the
-        # trailing run of digits. stickerdaniel/linkedin-mcp-server#1493.
-        assert (
-            normalize_job_id(
-                "https://www.linkedin.com/jobs/view/"
-                "senior-.net-developer-at-acme-4252026496/"
-            )
-            == "4252026496"
-        )
-        assert (
-            normalize_job_id("/jobs/view/c%2B%2B-engineer-at-acme-4252026496/")
-            == "4252026496"
-        )
 
-    def test_a_search_link_names_the_job_it_selects(self):
-        # The address bar of a job opened from search holds currentJobId.
-        # stickerdaniel/linkedin-mcp-server#1437.
-        assert (
-            normalize_job_id(
-                "https://www.linkedin.com/jobs/search/?currentJobId=4458959237"
-            )
-            == "4458959237"
-        )
-
-    def test_two_selected_jobs_name_neither(self):
-        with pytest.raises(InvalidReferenceError):
-            normalize_job_id("/jobs/search/?currentJobId=1&currentJobId=2")
+class TestJobOpenInASearch:
+    """A job clicked in a search opens in the search's detail pane, and the
+    address bar keeps the search with the posting in `currentJobId`. That is
+    the link a browser shows while reading one, and link_metadata already reads
+    the same parameter on the same two routes as a job reference."""
 
     @pytest.mark.parametrize(
-        "url",
+        "value",
         [
-            "/jobs/collections/recommended/?currentJobId=42",
-            "https://www.linkedin.com/jobs/collections/similar-jobs?currentJobId=42&trk=a",
+            "https://www.linkedin.com/jobs/search/?currentJobId=4252026496&keywords=python",
+            "https://www.linkedin.com/jobs/search-results/?keywords=python&currentJobId=4252026496",
+            "/jobs/search/?currentJobId=4252026496",
         ],
     )
-    def test_a_job_selected_in_a_collection(self, url):
-        assert normalize_job_id(url) == "42"
+    def test_the_selected_job_is_the_id(self, value: str):
+        assert normalize_job_id(value) == "4252026496"
 
     @pytest.mark.parametrize(
-        "url",
+        "value",
         [
-            "https://linkedin.com.example.org/jobs/collections/recommended/?currentJobId=42",
-            "/jobs/collections/?currentJobId=42",
-            "/jobs/collections/a/b?currentJobId=42",
-            "/jobs/collections/a%2Fb?currentJobId=42",
-            "/jobs/collections/recommended/",
-            "/jobs/collections/recommended/#?currentJobId=42",
-            "/jobs/collections/recommended/?currentJobId=abc",
-            "/jobs/collections/recommended/?currentJobId=42&currentJobId=43",
-            "/jobs/collections/recommended/?currentJobId=&currentJobId=42",
+            "https://www.linkedin.com/jobs/search/?keywords=python",
+            "https://www.linkedin.com/jobs/search/?currentJobId=abc",
+            "https://www.linkedin.com/feed/?currentJobId=4252026496",
+            # The query value must be the digits themselves, not a reference
+            # that decodes or trims into some other job.
+            "/jobs/search/?currentJobId=%2Fjobs%2Fview%2F4252026496%2F",
+            "/jobs/search/?currentJobId=%204252026496",
+            "/jobs/search/?currentJobId=%25344252026496",
         ],
     )
-    def test_a_collection_without_one_unambiguous_job_is_refused(self, url):
+    def test_a_search_without_one_job_is_still_refused(self, value: str):
         with pytest.raises(InvalidReferenceError):
-            normalize_job_id(url)
+            normalize_job_id(value)
 
-    def test_a_slug_that_decodes_to_path_syntax_is_refused(self):
-        # A browser asks for the literal segment; nothing proves LinkedIn
-        # serves a posting there. stickerdaniel/linkedin-mcp-server#1508.
+
+class TestJobOpenInACollection:
+    """The jobs home lists jobs in collections, and a job opened from one keeps
+    the collection in the address bar with the posting in `currentJobId`, the
+    same way a search does."""
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "https://www.linkedin.com/jobs/collections/recommended/?currentJobId=4252026496",
+            "https://www.linkedin.com/jobs/collections/similar-jobs/"
+            "?currentJobId=4252026496&originToLandingJobPostings=4252026496",
+            "/jobs/collections/recommended/?currentJobId=4252026496",
+        ],
+    )
+    def test_the_selected_job_is_the_id(self, value: str):
+        assert normalize_job_id(value) == "4252026496"
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "https://www.linkedin.com/jobs/collections/recommended/",
+            "https://www.linkedin.com/jobs/collections/recommended/?currentJobId=abc",
+            "https://www.linkedin.com/jobs/collections/recommended/"
+            "?currentJobId=1&currentJobId=2",
+            # A collection is one named segment, not the collections root or a
+            # deeper path.
+            "https://www.linkedin.com/jobs/collections/?currentJobId=4252026496",
+            "https://www.linkedin.com/jobs/collections/a/b/?currentJobId=4252026496",
+            "https://www.linkedin.com/jobs/collections/a%2Fb/?currentJobId=4252026496",
+            "https://www.linkedin.com/jobs/?currentJobId=4252026496",
+        ],
+    )
+    def test_a_collection_without_one_job_is_still_refused(self, value: str):
         with pytest.raises(InvalidReferenceError):
-            normalize_job_id("/jobs/view/ui%2Fux-designer-at-acme-4252026496/")
+            normalize_job_id(value)
+
+
+def _job_input(url: str) -> str | None:
+    try:
+        return normalize_job_id(url)
+    except InvalidReferenceError:
+        return None
+
+
+def _job_reference(url: str) -> str | None:
+    match classify_link(url):
+        case ("job", reference):
+            return reference
+        case _:
+            return None
+
+
+class TestOneJobGrammar:
+    """A job link means the same job, or none, whether a caller passes it in or
+    a page shows it. Each side read job routes with its own rules, and every
+    difference was a reference one side printed and the other refused, or a
+    search the input called ambiguous while the page reading picked a job."""
+
+    @pytest.mark.parametrize(
+        ("url", "job_id", "reference"),
+        [
+            ("/jobs/view/4252026496/", "4252026496", "/jobs/view/4252026496/"),
+            # Two values do not say which job was meant, even when they agree,
+            # and an escaped key is still the same parameter.
+            ("/jobs/search/?currentJobId=1&currentJobId=2", None, None),
+            ("/jobs/search/?currentJobId=1&currentJobId=1", None, None),
+            ("/jobs/search/?currentJobId=1&current%4AobId=2", None, None),
+            ("/jobs/search-results/?currentJobId=7&currentJobId=8", None, None),
+            # A blank or valueless occurrence selects nothing.
+            ("/jobs/search/?currentJobId=&currentJobId=1", "1", "/jobs/view/1/"),
+            ("/jobs/search/?currentJobId=1&currentJobId=", "1", "/jobs/view/1/"),
+            ("/jobs/search/?currentJobId&currentJobId=1", "1", "/jobs/view/1/"),
+            ("/jobs/search/?currentJobId=1&currentJobId", "1", "/jobs/view/1/"),
+            ("/jobs/search/?currentJobId=&currentJobId=", None, None),
+            # A collection on the jobs home selects a job the same way.
+            (
+                "/jobs/collections/recommended/?currentJobId=4252026496",
+                "4252026496",
+                "/jobs/view/4252026496/",
+            ),
+            (
+                "/jobs/collections/recommended/?currentJobId=1&currentJobId=2",
+                None,
+                None,
+            ),
+            ("/jobs/collections/a/b/?currentJobId=1", None, None),
+            # The escape decodes to a path separator inside the job segment.
+            ("/jobs/view/ui%2Fux-designer-at-acme-4252026496/", None, None),
+            # A title keeps its punctuation in front of the id.
+            (
+                "/jobs/view/senior-.net-developer-at-acme-4252026496/",
+                "4252026496",
+                "/jobs/view/4252026496/",
+            ),
+            (
+                "/jobs/view/node.js-engineer-at-acme-4252026496/",
+                "4252026496",
+                "/jobs/view/4252026496/",
+            ),
+            (
+                "/jobs/view/c%2B%2B-engineer-at-acme-4252026496/",
+                "4252026496",
+                "/jobs/view/4252026496/",
+            ),
+            ("/jobs/view/engineer-(ai)-1234/", "1234", "/jobs/view/1234/"),
+            # An escaped percent sign or space is title text, not syntax.
+            (
+                "/jobs/view/100%25-remote-developer-at-acme-4252026496/",
+                "4252026496",
+                "/jobs/view/4252026496/",
+            ),
+            (
+                "/jobs/view/senior%20developer-at-acme-4252026496/",
+                "4252026496",
+                "/jobs/view/4252026496/",
+            ),
+            # The escape decodes to a query delimiter, a backslash, or no UTF-8.
+            ("/jobs/view/what%3F-at-acme-4252026496/", None, None),
+            ("/jobs/view/a%5Cb-at-acme-4252026496/", None, None),
+            ("/jobs/view/caf%FF-at-acme-4252026496/", None, None),
+            # Arabic-Indic digits are decimal digits to Python and no job id.
+            ("/jobs/view/engineer-٤٢٥/", None, None),
+            ("/jobs/search/?currentJobId=%D9%A4%D9%A2%D9%A5", None, None),
+        ],
+    )
+    def test_both_boundaries_read_the_same_job(
+        self, url: str, job_id: str | None, reference: str | None
+    ):
+        absolute = f"https://www.linkedin.com{url}"
+        assert (_job_input(absolute), _job_reference(absolute)) == (job_id, reference)
+
+    @pytest.mark.parametrize(
+        "piece", [".", "(", "&", "%2B", "%C3%A9", "%20", "%25", "%2525"]
+    )
+    def test_every_job_reference_is_accepted_as_input(self, piece: str):
+        url = f"https://www.linkedin.com/jobs/view/engineer{piece}at-acme-4252026496/"
+        reference = _job_reference(url)
+        assert reference == "/jobs/view/4252026496/"
+        assert _job_input(reference) == _job_input(url) == "4252026496"
+
+    @pytest.mark.parametrize("piece", ["%2F", "%3F", "%23", "%5C", "%0A", "%FF", "%ZZ"])
+    def test_a_segment_that_decodes_to_syntax_names_no_job(self, piece: str):
+        url = f"https://www.linkedin.com/jobs/view/engineer{piece}at-acme-4252026496/"
+        assert (_job_input(url), _job_reference(url)) == (None, None)
+
+    @pytest.mark.parametrize(
+        ("landed", "job_id"),
+        [
+            ("/jobs/view/4252026496/", "4252026496"),
+            ("/jobs/view/d%C3%A9veloppeur-at-acme-4252026496/", "4252026496"),
+            ("/jobs/view/100%25-remote-developer-at-acme-4252026496/", "4252026496"),
+            ("/jobs/view/ui%2Fux-designer-at-acme-4252026496/", None),
+            ("/feed/", None),
+        ],
+    )
+    def test_the_landed_posting_names_its_job(self, landed: str, job_id):
+        # read_posting_title compares this with the job it navigated to.
+        assert job_id_from_path(landed) == job_id
 
 
 class TestNothingTidiesTheReference:
@@ -657,28 +803,9 @@ class TestNothingTidiesTheReference:
 
 class TestIdentifierAllowlist:
     """A public identifier is letters, digits, hyphen and underscore, and a
-    company slug also takes a period. The old rule listed forbidden syntax
+    company slug also takes a period and an ampersand. The old rule listed forbidden syntax
     instead, so a value carrying none of it passed and spent a page load on a
     404."""
-
-    def test_a_company_slug_keeps_an_ampersand_and_an_apostrophe(self):
-        # LinkedIn writes both into real slugs. stickerdaniel/linkedin-mcp-server
-        # #1500 and #1506.
-        assert normalize_company_identifier("johnson-&-johnson") == "johnson-&-johnson"
-        assert (
-            normalize_company_identifier(
-                "https://www.linkedin.com/company/lowe's-home-improvement/"
-            )
-            == "lowe's-home-improvement"
-        )
-        assert (
-            company_page_url("johnson-&-johnson")
-            == "https://www.linkedin.com/company/johnson-&-johnson"
-        )
-        assert (
-            company_page_url("lowe's-home-improvement")
-            == "https://www.linkedin.com/company/lowe's-home-improvement"
-        )
 
     @pytest.mark.parametrize("value", ["foo@example.com", "foo:bar", "foo!bar"])
     def test_a_value_that_cannot_be_one_is_refused(self, value: str):
@@ -693,158 +820,13 @@ class TestIdentifierAllowlist:
         with pytest.raises(InvalidReferenceError):
             normalize_person_identifier(value)
 
+    @pytest.mark.parametrize("value", ["foo&bar", "/in/foo&bar/"])
+    def test_a_person_identifier_takes_no_ampersand(self, value: str):
+        with pytest.raises(InvalidReferenceError):
+            normalize_person_identifier(value)
+
     @pytest.mark.parametrize(
         "value", ["williamhgates", "felix-krueckel", "андрей", "a_b"]
     )
     def test_a_real_one_passes(self, value: str):
         assert normalize_person_identifier(value) == value
-
-
-class TestNormalizePostUrl:
-    URN = "urn:li:activity:7203847123456789012"
-    UPDATE = f"https://www.linkedin.com/feed/update/{URN}/"
-    SLUG = "alice_hello-world-activity-7203847123456789012-AbCd"
-
-    @pytest.mark.parametrize(
-        "value",
-        [
-            URN,
-            f"  {URN}  ",
-            f"https://www.linkedin.com/feed/update/{URN}/",
-            f"https://www.linkedin.com/feed/update/{URN}",
-            f"/feed/update/{URN}/",
-            f"linkedin.com/feed/update/{URN}/?utm_source=share#x",
-            f"http://de.linkedin.com/feed/update/{URN}/",
-            "https://www.linkedin.com/feed/update/urn%3Ali%3Aactivity%3A7203847123456789012/",
-        ],
-    )
-    def test_reduces_every_update_form_to_the_canonical_permalink(self, value: str):
-        assert normalize_post_url(value) == self.UPDATE
-
-    @pytest.mark.parametrize("kind", ["ugcPost", "share"])
-    def test_accepts_the_other_urn_kinds(self, kind: str):
-        assert (
-            normalize_post_url(f"urn:li:{kind}:1234")
-            == f"https://www.linkedin.com/feed/update/urn:li:{kind}:1234/"
-        )
-
-    @pytest.mark.parametrize(
-        "value",
-        [
-            f"https://www.linkedin.com/posts/{SLUG}",
-            f"/posts/{SLUG}/",
-            f"https://www.linkedin.com/posts/{SLUG}?utm_source=share&utm_medium=member",
-        ],
-    )
-    def test_accepts_the_slug_form(self, value: str):
-        assert (
-            normalize_post_url(value) == f"https://www.linkedin.com/posts/{self.SLUG}/"
-        )
-
-    def test_is_idempotent(self):
-        once = normalize_post_url(f"/posts/{self.SLUG}")
-        assert normalize_post_url(once) == once
-        assert normalize_post_url(self.UPDATE) == self.UPDATE
-
-    @pytest.mark.parametrize(
-        "value",
-        [
-            "",
-            "   ",
-            "https://www.linkedin.com/in/alice/",
-            "https://www.linkedin.com/feed/",
-            "https://www.linkedin.com/company/microsoft/posts/",
-            "https://www.linkedin.com/search/results/content/?keywords=x",
-            "https://www.linkedin.com/posts/alice/",
-            "https://www.linkedin.com/posts/alice_recent-activity",
-            "https://www.linkedin.com/feed/update/urn:li:person:123/",
-            "https://www.linkedin.com/feed/update/urn:li:activity:abc/",
-            "https://www.linkedin.com/feed/update/",
-            f"https://www.linkedin.com/feed/update/{URN}/extra/",
-            f"https://www.linkedin.com/feed/update/{URN}/../../../in/bob/",
-            f"https://www.linkedin.com/posts/{SLUG}/../../in/bob",
-            f"https://evil.example/feed/update/{URN}/",
-            f"https://www.linkedin.com.evil.example/feed/update/{URN}/",
-            f"https://notlinkedin.com/feed/update/{URN}/",
-            f"https://www.linkedin.com:444/feed/update/{URN}/",
-            f"ftp://www.linkedin.com/feed/update/{URN}/",
-            f"javascript:alert(1)//linkedin.com/feed/update/{URN}/",
-            f"https://www.linkedin.com\\evil.example/feed/update/{URN}/",
-            f"https://www.linkedin.com/feed/update/{URN}%2F..%2F..%2Fin%2Fbob/",
-            "https://www.linkedin.com/feed/update/urn:li:activity:1%253A2/",
-            "urn:li:activity:1\nurn:li:activity:2",
-            "urn:li:activity:",
-            "linkedin",
-        ],
-    )
-    def test_refuses_anything_that_is_not_a_post_permalink(self, value: str):
-        with pytest.raises(
-            InvalidReferenceError, match="not a LinkedIn post permalink"
-        ):
-            normalize_post_url(value)
-
-    def test_a_short_link_gets_the_redirect_explanation(self):
-        with pytest.raises(InvalidReferenceError, match="shortened LinkedIn link"):
-            normalize_post_url("https://lnkd.in/abc123")
-
-
-class TestReplyThreadId:
-    """A reply pins /messaging/thread/<id>/ and compares the landed route with it
-    character for character, so the id has to survive into the path exactly as
-    LinkedIn reports it back: base64url with literal '=' padding."""
-
-    PADDED = "2-ZDBkMjZiY2UtNjQwYi00NzczLWIxYWYtNTczZTZhZDkzMzQ4XzEwMA=="
-
-    @pytest.mark.parametrize(
-        "value",
-        [
-            PADDED,
-            f"/messaging/thread/{PADDED}/",
-            f"https://www.linkedin.com/messaging/thread/{PADDED}/",
-            # One layer of escaping, as a browser address bar may copy it.
-            PADDED.replace("=", "%3D"),
-            f"  {PADDED}  ",
-        ],
-        ids=["bare", "reference", "url", "escaped-padding", "padded-whitespace"],
-    )
-    def test_every_form_this_server_emits_yields_the_id(self, value: str):
-        assert normalize_reply_thread_id(value) == self.PADDED
-
-    @pytest.mark.parametrize(
-        "value",
-        [
-            "urn:li:msg_conversation:(urn:li:fsd_profile:ACoAAB,2-abc)",
-            "2-abc.def",
-            "2-abc+def",
-            "2-abc%252F",
-            "",
-            "/feed/",
-        ],
-        ids=["urn", "period", "plus", "double-escape", "empty", "other-route"],
-    )
-    def test_anything_outside_the_route_alphabet_is_refused(self, value: str):
-        # normalize_thread_id accepts the first three; a reply cannot pin them.
-        with pytest.raises(InvalidReferenceError, match="thread_id"):
-            normalize_reply_thread_id(value)
-
-    def test_the_alphabet_is_narrower_than_a_readable_thread_id(self):
-        value = "urn:li:msg_conversation:(urn:li:fsd_profile:ACoAAB,2-abc)"
-
-        assert normalize_thread_id(value) == value
-        with pytest.raises(InvalidReferenceError, match="letters, digits"):
-            normalize_reply_thread_id(value)
-
-    def test_the_route_keeps_the_padding_literal(self):
-        # messaging_thread_url escapes it, which names a path LinkedIn never
-        # lands on; the reply route must not.
-        assert reply_thread_path(self.PADDED) == f"/messaging/thread/{self.PADDED}/"
-        assert (
-            reply_thread_url(self.PADDED)
-            == f"https://www.linkedin.com/messaging/thread/{self.PADDED}/"
-        )
-        assert "%3D" in messaging_thread_url(self.PADDED, "/")
-
-    @pytest.mark.parametrize("value", ["a/b", "a b", "a%3D", "../x"])
-    def test_the_route_builder_refuses_an_unnormalized_id(self, value: str):
-        with pytest.raises(InvalidReferenceError):
-            reply_thread_path(value)

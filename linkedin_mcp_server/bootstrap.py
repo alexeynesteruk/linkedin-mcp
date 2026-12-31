@@ -5,19 +5,13 @@ from __future__ import annotations
 import asyncio
 import atexit
 import codecs
-from collections import deque
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Generator, Mapping
 import contextlib
 import errno
-from contextvars import ContextVar
-from dataclasses import dataclass
-from enum import Enum
 import functools
 import importlib.metadata
 import json
 import logging
 import os
-from pathlib import Path
 import re
 import shutil
 import stat
@@ -26,6 +20,12 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Generator, Mapping
+from contextvars import ContextVar
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
 from typing import Any, NoReturn, TextIO, TypeVar
 from urllib.parse import urlsplit
 
@@ -45,6 +45,7 @@ from rich.progress import (
 from rich.spinner import Spinner
 from rich.theme import Theme
 
+from linkedin_mcp_server import login_relay
 from linkedin_mcp_server.common_utils import secure_mkdir, secure_write_text, utcnow_iso
 from linkedin_mcp_server.config import get_config
 from linkedin_mcp_server.config.schema import configured_cdp_url, is_loopback_host
@@ -67,6 +68,7 @@ from linkedin_mcp_server.exceptions import (
     OwnerStandingDownError,
     ProfileRootRefusedError,
 )
+from linkedin_mcp_server.login_view import LoginAttempt
 from linkedin_mcp_server.private_state import (
     PrivateStateError,
     harden_created_directory,
@@ -366,6 +368,9 @@ class BootstrapState:
     cache_report_task: asyncio.Task[None] | None = None
     cache_report_attempted: bool = False
     login_task: asyncio.Task[None] | None = None
+    #: The attempt ``login_task`` runs, kept after the task ends so a sign-in
+    #: view still reads how it ended.
+    login_attempt: LoginAttempt | None = None
     import_task: asyncio.Task[bool] | None = None
     import_attempted: bool = False
     initialized: bool = False
@@ -392,11 +397,20 @@ _auth_quiescent = False
 #: exactly that), so it cannot double as "not set"; ``_auth_quiescent`` does that.
 _auth_quiescent_generation: str | None = None
 
+#: Distinguishes "no Docker tool has found its session dead" from an observed
+#: generation of ``None``.
+NOT_OBSERVED: object = object()
+#: The saved generation a Docker tool last found dead. Docker cannot start a
+#: login from a tool call, so this is what tells ``open_login`` that files on
+#: disk are a broken session rather than a working one. Never cleared: a later
+#: login writes a new generation, which no longer matches it.
+_docker_dead_generation: str | None | object = NOT_OBSERVED
+
 
 def reset_bootstrap_for_testing() -> None:
     """Reset bootstrap singleton state for test isolation."""
     global _state, _lock, _AUTO_IMPORT_ANNOUNCED
-    global _auth_quiescent, _auth_quiescent_generation
+    global _auth_quiescent, _auth_quiescent_generation, _docker_dead_generation
     for task in (
         _state.setup_task,
         _state.cache_report_task,
@@ -411,6 +425,7 @@ def reset_bootstrap_for_testing() -> None:
     _state.login_supersedes = UNGUARDED
     _auth_quiescent = False
     _auth_quiescent_generation = None
+    _docker_dead_generation = NOT_OBSERVED
     os.environ.pop("PLAYWRIGHT_BROWSERS_PATH", None)
     # Tolerate monkeypatched stand-ins that lack `cache_clear`.
     for cached in (_patchright_install_targets, _patchright_registry_entries):
@@ -743,7 +758,7 @@ async def _run_in_daemon_thread(
             return
         try:
             discard(value)
-        except BaseException:  # noqa: BLE001 - cleanup must not escape the thread
+        except BaseException:  # cleanup must not escape the thread
             logger.warning("Discarding late browser setup work failed", exc_info=True)
 
     def run() -> None:
@@ -829,11 +844,6 @@ def get_bootstrap_state() -> BootstrapState:
 
 
 def bootstrap_observation(*, stored: bool) -> dict[str, str | bool]:
-    """Setup and login as this process last recorded them, without starting either.
-
-    *stored* is the caller's one read of the session files, so a status cannot
-    say a login is ready while those files say otherwise.
-    """
     from linkedin_mcp_server.core.exceptions import AccountRestrictedError
 
     setup = _state.setup_state.value
@@ -857,6 +867,8 @@ def bootstrap_observation(*, stored: bool) -> dict[str, str | bool]:
                 restricted = isinstance(error, AccountRestrictedError)
     # A login that stood down for a peer, or a session another process logged
     # out since, leaves nothing on disk; a task's success alone is no session.
+    # *stored* is the caller's one read of the files, so the two fields of a
+    # status cannot disagree.
     if login == AuthState.READY.value and not stored:
         login = (
             AuthState.FAILED.value
@@ -882,6 +894,8 @@ def bootstrap_observation(*, stored: bool) -> dict[str, str | bool]:
     except UnicodeDecodeError:
         quiescent = _auth_quiescent
 
+    # Observe completion without reconciling tasks or consuming pending errors.
+    # A replacement can lift quiescence before the next readiness call does so.
     return {
         "setup": setup,
         "login": login,
@@ -956,9 +970,9 @@ async def stop_background_browser_setup() -> None:
     except asyncio.CancelledError:
         _state.setup_state = SetupState.FAILED
         _state.last_error = "Browser setup task was cancelled during shutdown"
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         _state.setup_state = SetupState.FAILED
-        _state.last_error = _safe_to_print(str(exc))
+        _state.last_error = _failure_detail(exc)
     if caller_cancel is not None:
         raise caller_cancel
 
@@ -1232,7 +1246,7 @@ async def _run_background_browser_setup(deadline_at: float | None = None) -> Non
     finally:
         checked.set()
         if process_role() is ServerRole.OWNER:
-            from linkedin_mcp_server.daemon_liveness import get_liveness
+            from linkedin_mcp_server.daemon.liveness import get_liveness
 
             get_liveness().background_activity_finished()
 
@@ -1556,7 +1570,7 @@ async def _stop_installer_once(proc: _InstallerProcess | Any) -> None:
                 await asyncio.wait_for(drain, _installer_stop_remaining(deadline))
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception:  # noqa: BLE001
                 if not drain.done():
                     drain.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -1753,6 +1767,7 @@ def _installer_environment(temporary_root: Path) -> dict[str, str]:
     environment.pop("PYTHONPATH", None)
     environment.pop("LINKEDIN_SAFETY_DATABASE_URL", None)
     environment.pop("LINKEDIN_HTTP_TOKEN", None)
+    environment.pop("LINKEDIN_MCP_HTTP_TOKEN", None)
     for name in ("TMPDIR", "TMP", "TEMP"):
         environment[name] = str(temporary_root)
     return environment
@@ -2588,7 +2603,7 @@ async def _install_under_supervision(
                 await _stop_installer(proc)
             except asyncio.CancelledError as exc:
                 cleanup_cancellation = exc
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001
                 cleanup_error = exc
 
             settle_cancellation = await _settle_installer_tasks(tasks)
@@ -2600,11 +2615,11 @@ async def _install_under_supervision(
                     )
                 raise original
             if cleanup_error is not None:
-                raise cleanup_error
+                raise cleanup_error  # noqa: B904 - keeps its own cause
             if cleanup_cancellation is not None:
-                raise cleanup_cancellation
+                raise cleanup_cancellation  # noqa: B904 - keeps its own cause
             if settle_cancellation is not None:
-                raise settle_cancellation
+                raise settle_cancellation  # noqa: B904 - keeps its own cause
             raise
         await _close_installer_lease(proc)
         # Precedence, deliberately in this order. A nonzero exit keeps its own
@@ -2708,7 +2723,7 @@ def _writes_to_the_terminal(stream: object) -> bool:
         return False
     try:
         return bool(isatty())
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -2727,7 +2742,7 @@ def _device_of(stream: object) -> tuple[int, int] | None:
         return None
     try:
         status = os.fstat(fileno())
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     if status.st_dev == 0 and status.st_ino == 0:
         return None
@@ -3936,6 +3951,22 @@ def ensure_browser_installed() -> None:
     _print_whatever_the_stream_takes("   Browser installed.")
 
 
+def _failure_detail(error: Exception) -> str:
+    """What to tell the user about *error*.
+
+    This server's own errors are written for the user. Any other message can be
+    a bare key or empty, so it gets the error's type.
+    """
+    from linkedin_mcp_server.core.exceptions import LinkedInOperationError
+    from linkedin_mcp_server.core.proxy_errors import redact_proxy_credentials
+
+    message = redact_proxy_credentials(str(error))
+    if isinstance(error, (LinkedInMCPError, LinkedInOperationError)) and message:
+        return message
+    name = type(error).__name__
+    return f"{name}: {message}" if message else name
+
+
 def _safe_task_done(task: asyncio.Task[None] | None) -> bool:
     return task is not None and task.done()
 
@@ -3954,9 +3985,11 @@ async def _refresh_background_task_state() -> None:
             logger.warning("Patchright Chromium browser setup task cancelled")
         except Exception as exc:
             _state.setup_state = SetupState.FAILED
-            _state.last_error = _safe_to_print(str(exc))
+            _state.last_error = _failure_detail(exc)
             logger.warning(
-                "Patchright Chromium browser setup failed: %s", _state.last_error
+                "Patchright Chromium browser setup failed: %s",
+                _state.last_error,
+                exc_info=exc,
             )
         else:
             _state.setup_state = SetupState.READY
@@ -3976,12 +4009,23 @@ async def _refresh_background_task_state() -> None:
             from linkedin_mcp_server.core.exceptions import AccountRestrictedError
 
             _state.auth_state = AuthState.FAILED
-            _state.last_error = _safe_to_print(str(exc))
+            _state.last_error = _failure_detail(exc)
             _state.account_restricted = isinstance(exc, AccountRestrictedError)
-            logger.warning("LinkedIn login bootstrap failed: %s", _state.last_error)
+            logger.warning(
+                "LinkedIn login bootstrap failed: %s",
+                _state.last_error,
+                exc_info=exc,
+            )
         else:
-            _state.auth_state = AuthState.READY
-            _state.auth_completed_at = utcnow_iso()
+            # Success is the session on disk now. A login that stood down for a
+            # peer reports success too, and a logout since can have removed
+            # what that peer published.
+            if _auth_ready():
+                _state.auth_state = AuthState.READY
+                _state.auth_completed_at = utcnow_iso()
+            else:
+                _state.auth_state = AuthState.FAILED
+                _state.last_error = "No LinkedIn session is available; sign in again."
 
     # Read from the finished import itself, not only from whichever caller
     # awaited it: a poller that sees the import done, or runs after that caller
@@ -4019,7 +4063,7 @@ def _consume_background_setup_failure() -> str | None:
 async def ensure_tool_ready_or_raise(
     tool_name: str, ctx: Context | None = None
 ) -> None:
-    """Gate scrape/search tools on browser setup and authentication readiness."""
+    """Gate read/search tools on browser setup and authentication readiness."""
     initialize_bootstrap()
     await _refresh_background_task_state()
     detail = _consume_background_setup_failure()
@@ -4051,7 +4095,7 @@ async def ensure_tool_ready_or_raise(
     _raise_if_auth_quiescent()
 
     if get_runtime_policy() == RuntimePolicy.DOCKER:
-        _raise_if_docker_auth_missing()
+        _raise_if_docker_auth_missing(ctx)
         return
 
     if _uses_custom_chrome():
@@ -4096,14 +4140,55 @@ async def ensure_tool_ready_or_raise(
     await _start_login_if_needed(ctx, superseded_by=current_login_generation())
 
 
-def _raise_if_docker_auth_missing() -> None:
-    if _auth_ready():
-        return
-    raise DockerHostLoginRequiredError(
+def docker_auth_remedy(ctx: Context | None) -> str:
+    """What a Docker tool without a working session tells the client to do.
+
+    A client that can show the sign-in view is sent to ``open_login``; any
+    other one gets the commands that sign in outside the chat.
+    """
+    from linkedin_mcp_server.login_app import view_available
+
+    if view_available(ctx):
+        return (
+            "No valid LinkedIn session is available. Call open_login to sign in "
+            "inside this chat, then retry this tool."
+        )
+    return (
         "No valid LinkedIn session is available in Docker. Create one with "
         "the explicit --login --login-viewer Docker command, or run --login "
         "on the host, then retry this tool."
     )
+
+
+def _raise_if_docker_auth_missing(ctx: Context | None = None) -> None:
+    if _auth_ready():
+        return
+    raise DockerHostLoginRequiredError(docker_auth_remedy(ctx))
+
+
+def record_docker_dead_session(generation: str | None) -> None:
+    """Remember that a Docker tool found the saved *generation* dead."""
+    global _docker_dead_generation
+    _docker_dead_generation = generation
+
+
+def docker_dead_generation() -> str | None | object:
+    """The recorded dead generation while it is still the saved one.
+
+    :data:`NOT_OBSERVED` when no Docker tool found a dead session, or when the
+    one it found has since been replaced. Rotation removes the source state
+    for a moment, and the record survives that, because a login that fails
+    restores the same generation and the view has to retire it again.
+    """
+    recorded = _docker_dead_generation
+    if recorded is NOT_OBSERVED or recorded != current_login_generation():
+        return NOT_OBSERVED
+    return recorded
+
+
+def session_files_ready() -> bool:
+    """Whether a session's files are on disk, which says nothing about whether it works."""
+    return _auth_ready()
 
 
 def _auth_ready(profile_dir: Path | None = None) -> bool:
@@ -4161,7 +4246,8 @@ def _auto_import_allowed() -> bool:
         #
         # The frontend does it instead, and it is the better place for both
         # reasons: it has the desktop session, and it is the process that holds
-        # the profile while it works.
+        # the profile while it works. `SHARED_CONFIG_FIELDS` leaves
+        # `auto_import_from_browser` out because of this.
         return False
     if config.browser.proxy_server:
         # The point of configuring a proxy is that LinkedIn sees one address.
@@ -4223,7 +4309,7 @@ async def _announce_auto_import_once(ctx: Context | None) -> None:
     if ctx is not None:
         try:
             await ctx.info(message)
-        except Exception:  # noqa: BLE001 - a notice failure must not block import
+        except Exception:  # a notice failure must not block import
             logger.debug("ctx.info notice failed", exc_info=True)
 
 
@@ -4334,7 +4420,10 @@ def _require_operator_login() -> NoReturn:
 
 
 async def _start_login_if_needed(
-    ctx: Context | None = None, *, superseded_by: str | None | object = UNGUARDED
+    ctx: Context | None = None,
+    *,
+    superseded_by: str | None | object = UNGUARDED,
+    inline_wait: bool = True,
 ) -> None:
     if process_role() is ServerRole.OWNER:
         # Ahead of the lock, and ahead of every branch below, because all of them
@@ -4343,16 +4432,16 @@ async def _start_login_if_needed(
         # it.
         # Reporting from here leaves the session state exactly as the frontend
         # will find it, which is what lets the frontend take over cleanly.
+        # `SHARED_CONFIG_FIELDS` leaves the login settings out because of this.
         raise AuthMissingOnOwnerError(
             "The shared LinkedIn browser has no usable session, and it cannot "
             "sign in by itself. Retry this tool: the client will open a login "
             "window.",
             # The readiness gate runs before the tool body, so nothing has been
-            # scraped and the client may run the call again once it has signed in.
+            # read and the client may run the call again once it has signed in.
             nothing_ran_yet=True,
         )
 
-    # A remote request must not rotate a profile or start an interactive login.
     if _unattended_http():
         _require_operator_login()
 
@@ -4408,7 +4497,7 @@ async def _start_login_if_needed(
     # ---- lock released ----
 
     # Await an import (ours or a peer's). On success the caller falls through to
-    # the scrape; on failure we re-enter to take the manual-login path.
+    # the page read; on failure we re-enter to take the manual-login path.
     if import_task is not None:
         try:
             await import_task
@@ -4425,7 +4514,7 @@ async def _start_login_if_needed(
             # take that path either.
             _state.account_restricted = True
             raise
-        except Exception:  # noqa: BLE001 - any import failure -> manual login
+        except Exception:  # any import failure -> manual login
             logger.debug("Auto-import task failed", exc_info=True)
         async with _lock:
             await _refresh_background_task_state()
@@ -4435,7 +4524,9 @@ async def _start_login_if_needed(
         # Import resolved without a session -> manual-login path. Re-enter:
         # import_attempted is now True and import_task is done, so this call
         # takes the spawn/await-login branch (no recursion loop risk).
-        return await _start_login_if_needed(ctx, superseded_by=superseded_by)
+        return await _start_login_if_needed(
+            ctx, superseded_by=superseded_by, inline_wait=inline_wait
+        )
 
     # No import in flight and none claimed -> the #535 manual-login + inline-wait
     # fallback. Spawn the login task if one is not already shared.
@@ -4452,20 +4543,19 @@ async def _start_login_if_needed(
                 prior_error = None
             else:
                 prior_error = _state.last_error
-                _move_invalid_auth_state_aside(superseded_by)
                 _state.auth_state = AuthState.STARTING
                 _state.auth_started_at = utcnow_iso()
                 _state.last_error = None
                 _state.auth_completed_at = None
                 _state.login_supersedes = superseded_by
-                _state.login_task = asyncio.create_task(
-                    _run_login_flow(), name="linkedin-login"
-                )
+                _state.login_task = _start_login_attempt()
                 login_task = _state.login_task
 
     # ---- #535 inline wait: unchanged logic ----
+    # A caller showing the login in a view returns at once; it has nothing to
+    # resume, and the user signs in while the call is long over.
     budget = get_config().browser.login_inline_wait_seconds
-    if budget and budget > 0:
+    if inline_wait and budget and budget > 0:
         # asyncio.wait (NOT wait_for) leaves the task RUNNING on timeout; a
         # budget-elapsed wait must never cancel the in-progress login browser.
         await asyncio.wait({login_task}, timeout=budget)
@@ -4475,7 +4565,7 @@ async def _start_login_if_needed(
         if _auth_ready():
             _state.auth_state = AuthState.READY
             # Resume one-shot: the caller falls through to
-            # get_or_create_browser()/ensure_authenticated()/scrape.
+            # get_or_create_browser()/ensure_authenticated()/read.
             return
         if _state.account_restricted:
             raise AccountRestrictedError()
@@ -4492,10 +4582,101 @@ async def _start_login_if_needed(
 
 
 async def start_login_if_needed(
-    ctx: Context | None = None, *, superseded_by: str | None | object = UNGUARDED
+    ctx: Context | None = None,
+    *,
+    superseded_by: str | None | object = UNGUARDED,
+    inline_wait: bool = True,
 ) -> None:
-    """Public wrapper for starting the shared login workflow."""
-    await _start_login_if_needed(ctx, superseded_by=superseded_by)
+    """Public wrapper for starting the shared login workflow.
+
+    *inline_wait* ``False`` skips only the wait for the login itself; a running
+    auto-import is still awaited, since its result decides whether a login
+    starts at all.
+    """
+    await _start_login_if_needed(
+        ctx, superseded_by=superseded_by, inline_wait=inline_wait
+    )
+
+
+def _start_login_attempt() -> asyncio.Task[None]:
+    """Claim a new attempt and start the login task it settles from.
+
+    Called with ``_lock`` held, at every place that claims the shared task.
+    """
+    attempt = LoginAttempt()
+    _state.login_attempt = attempt
+    task = attempt.start(_run_login_flow(), name="linkedin-login")
+    # Listening before any open_login returns this attempt's id, so a view in
+    # another server process can reach it at once. Never raises.
+    login_relay.serve(attempt, task)
+    return task
+
+
+def running_login_attempt() -> LoginAttempt | None:
+    """The attempt of the login task running now, if one is."""
+    task = _state.login_task
+    if task is None or task.done():
+        return None
+    return _state.login_attempt
+
+
+def current_login_attempt() -> LoginAttempt | None:
+    """The attempt of the most recent login task, running or ended."""
+    return _state.login_attempt
+
+
+async def stop_login() -> None:
+    """Cancel this process's login and auto-import, and await their cleanup.
+
+    The server lifespan calls this before it closes the runtime browser, so a
+    login, which nothing else ends while ``LOGIN_TIMEOUT`` is 0, ends with the
+    server. The view closes first, so nothing reads or types into the browser
+    while it tears down. Cleanup is awaited rather than abandoned: the login may
+    have retired the previous session and has to restore it under the profile
+    it holds.
+    """
+    attempt = _state.login_attempt
+    if attempt is not None:
+        attempt.close_view()
+    try:
+        await _stop_login_tasks()
+    finally:
+        # Last, and also when no login runs: an ended attempt's relay still
+        # serves its status tail. A relay that fails to close never replaces
+        # the login's own result.
+        try:
+            await login_relay.close_all()
+        except Exception:
+            logger.warning("The sign-in view relay did not close", exc_info=True)
+
+
+async def _stop_login_tasks() -> None:
+    tasks = [
+        task
+        for task in (_state.login_task, _state.import_task)
+        if task is not None and not task.done()
+    ]
+    if not tasks:
+        return
+    for task in tasks:
+        task.cancel()
+    caller_cancel: asyncio.CancelledError | None = None
+    for task in tasks:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError as exc:
+                caller = asyncio.current_task()
+                if caller is not None and caller.cancelling():
+                    caller_cancel = exc
+                elif task.done():
+                    break
+            except Exception:  # noqa: BLE001
+                # Its own failure, reported by the reconciliation below.
+                break
+    await _refresh_background_task_state()
+    if caller_cancel is not None:
+        raise caller_cancel
 
 
 async def wait_for_login_to_finish(timeout: float) -> bool:
@@ -4700,12 +4881,12 @@ async def invalidate_auth_and_trigger_relogin(
         # for 1.5 seconds, this raised "the browser profile is in use" and the
         # 60-second wait was never reached.
         #
-        # The rotation itself is not lost. `interactive_login` rotates under the
-        # profile it waited for (`setup.py`, `rotate_shielded`), which is the
-        # better place for it anyway: this one runs without holding anything, so
-        # its result was never guaranteed to survive to the login. What is lost by
-        # skipping it is only that `_auth_ready()` keeps reporting the dead
-        # session until the login retires it. On a shared owner the quiescence
+        # The rotation itself is not lost. The login's promotion rotates under
+        # the source lease (`login_attempt.promote`), which is the better place
+        # for it anyway: this one runs without holding anything, so its result
+        # was never guaranteed to survive to the login. What is lost by skipping
+        # it is only that `_auth_ready()` keeps reporting the dead session until
+        # the login retires it. On a shared owner the quiescence
         # latch closes that window. On a single-process server nothing does, and
         # it does not need to: the same call is already committed to starting a
         # login, and the login retires the state itself once it holds the
@@ -4735,9 +4916,7 @@ async def invalidate_auth_and_trigger_relogin(
         _state.account_restricted = False
         _state.auth_completed_at = None
         _state.login_supersedes = stale_generation
-        _state.login_task = asyncio.create_task(
-            _run_login_flow(), name="linkedin-login"
-        )
+        _state.login_task = _start_login_attempt()
 
     if ctx is not None:
         await ctx.report_progress(
@@ -4798,12 +4977,6 @@ def _force_move_auth_state_aside(
 ) -> None:
     """Move auth artifacts aside unconditionally (no ``_auth_ready()`` guard)."""
     _move_auth_state_aside(force=True, superseded_by=superseded_by)
-
-
-def _move_invalid_auth_state_aside(
-    superseded_by: str | None | object = UNGUARDED,
-) -> None:
-    _move_auth_state_aside(force=False, superseded_by=superseded_by)
 
 
 async def _run_login_flow() -> None:

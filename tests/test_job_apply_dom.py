@@ -20,12 +20,12 @@ from urllib.parse import quote
 import pytest
 from patchright.async_api import async_playwright
 
-from linkedin_mcp_server.scraping import job_pages
-from linkedin_mcp_server.scraping.content import PageContentReader
-from linkedin_mcp_server.scraping.job_pages import JobApplyRead, JobPageReader
-from linkedin_mcp_server.scraping.navigation import PageNavigator
-from linkedin_mcp_server.scraping.session import ScrapingSession
-from linkedin_mcp_server.scraping.text import JOB_APPLY_EN_US
+from linkedin_mcp_server.linkedin import job_pages
+from linkedin_mcp_server.linkedin.content import PageContentReader
+from linkedin_mcp_server.linkedin.job_pages import JobApplyRead, JobPageReader
+from linkedin_mcp_server.linkedin.navigation import PageNavigator
+from linkedin_mcp_server.linkedin.session import PageSession
+from linkedin_mcp_server.linkedin.text import JOB_APPLY_EN_US
 
 #: CI uses ``--dist loadgroup``. Keep every test that launches Chromium on one
 #: worker so browser startups cannot compete with the DOM cases' wall-clock
@@ -163,7 +163,7 @@ async def read(page, html: str) -> JobApplyRead:
     """Serve ``html`` as the posting and read it the way the workflow does."""
     await page.goto(JOB_URL)
     await page.set_content(html)
-    session = ScrapingSession(page)
+    session = PageSession(page)
     reader = JobPageReader(session, PageNavigator(session), PageContentReader(session))
     with patch.object(reader._navigator, "_navigate_to_page", new_callable=AsyncMock):
         return await reader.read_apply_link(JOB_URL, "123", JOB_APPLY_EN_US)

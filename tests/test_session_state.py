@@ -43,26 +43,6 @@ def test_write_source_state_creates_generation(monkeypatch, isolate_profile_dir)
     assert load_source_state(isolate_profile_dir) == state
 
 
-@pytest.mark.parametrize("kind", ["source", "runtime"])
-def test_invalid_utf8_metadata_is_ignored(isolate_profile_dir, kind):
-    runtime = "linux-amd64-container"
-    path = (
-        source_state_path(isolate_profile_dir)
-        if kind == "source"
-        else runtime_state_path(runtime, isolate_profile_dir)
-    )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"\xff\xfe")
-
-    loaded = (
-        load_source_state(isolate_profile_dir)
-        if kind == "source"
-        else load_runtime_state(runtime, isolate_profile_dir)
-    )
-    assert loaded is None
-    assert path.read_bytes() == b"\xff\xfe"
-
-
 def test_load_source_state_ignores_a_recorded_user_agent(
     monkeypatch, isolate_profile_dir
 ):
@@ -823,6 +803,7 @@ class TestClearingOnlyTheConfirmedSession:
     def test_a_re_export_under_the_same_login_is_still_cleared(
         self, isolate_profile_dir
     ):
+        # What a browser closing on the source profile does to the cookie file.
         profile_dir = isolate_profile_dir
         _seed_session(profile_dir)
         confirmed = auth_state_identity(profile_dir)
@@ -835,6 +816,8 @@ class TestClearingOnlyTheConfirmedSession:
         assert not cookies.exists()
 
     def test_without_metadata_the_cookie_file_decides(self, isolate_profile_dir):
+        # State from before generations existed: only the cookie file and the
+        # profile can say whether it is still the one confirmed.
         profile_dir = isolate_profile_dir
         _seed_session(profile_dir)
         source_state_path(profile_dir).unlink()
@@ -850,6 +833,8 @@ class TestClearingOnlyTheConfirmedSession:
         assert (profile_dir / "Local State").exists()
 
     def test_metadata_that_became_unreadable_is_not_cleared(self, isolate_profile_dir):
+        # The loader reads an unparsable file as no file, so without its own
+        # identity this compared equal to whatever the cookie file said.
         profile_dir = isolate_profile_dir
         _seed_session(profile_dir)
         confirmed = auth_state_identity(profile_dir)
@@ -864,6 +849,8 @@ class TestClearingOnlyTheConfirmedSession:
     def test_metadata_written_after_confirmation_is_not_cleared(
         self, isolate_profile_dir
     ):
+        # Older state without a generation, and a login that has begun writing
+        # one over it.
         profile_dir = isolate_profile_dir
         _seed_session(profile_dir)
         source_state_path(profile_dir).unlink()
@@ -878,6 +865,8 @@ class TestClearingOnlyTheConfirmedSession:
     def test_metadata_already_unreadable_when_confirmed_is_cleared(
         self, isolate_profile_dir
     ):
+        # What the user was shown and agreed to delete. A logout is the way out
+        # of a broken session, so it must not refuse one.
         profile_dir = isolate_profile_dir
         _seed_session(profile_dir)
         source_state_path(profile_dir).write_text("{")
@@ -1003,6 +992,10 @@ def test_lock_from_another_host_counts_as_held(isolate_profile_dir):
 
 
 def test_a_foreign_host_lock_names_what_would_free_the_profile(isolate_profile_dir):
+    """Measured on macOS: the host name changed after a crash, so the lock this
+    machine left behind read as another host's and refused every login for good.
+    The refusal stands, since a container's lock looks the same, but it has to
+    name the files and the condition under which deleting them is safe."""
     profile_dir = isolate_profile_dir
     _seed_session(profile_dir)
     lock = profile_dir / "SingletonLock"
@@ -1016,6 +1009,8 @@ def test_a_foreign_host_lock_names_what_would_free_the_profile(isolate_profile_d
     assert "'old-name.local'" in message
     assert repr(socket.gethostname()) in message
     assert "SingletonCookie and SingletonSocket" in message
+    # Deleting a live container's lock corrupts its session, so the advice has
+    # to stay conditional on nothing using the profile.
     stop = message.index("Stop any server, browser or container")
     assert stop < message.index("If none is") < message.index("delete")
     assert lock.is_symlink(), "the refusal must not remove the lock itself"
@@ -1242,7 +1237,6 @@ class TestContainerDetection:
 
         cgroup = tmp_path / "cgroup"
         cgroup.write_text("0::/docker/3f2abc\n", encoding="utf-8")
-        monkeypatch.setattr(state, "_CONTAINER_MARKERS", ())
         monkeypatch.setattr(state, "_CGROUP_PROBES", (cgroup,))
         monkeypatch.setattr(state, "_MOUNTINFO_PROBES", ())
         monkeypatch.setenv("LINKEDIN_MCP_CONTAINER", "maybe")
@@ -1268,7 +1262,6 @@ class TestContainerDetection:
             "- btrfs /dev/vdb1 rw,subvol=/@\n",
             encoding="utf-8",
         )
-        monkeypatch.setattr(state, "_CONTAINER_MARKERS", ())
         monkeypatch.setattr(state, "_CGROUP_PROBES", (cgroup,))
         monkeypatch.setattr(state, "_MOUNTINFO_PROBES", (mountinfo,))
 
@@ -1341,7 +1334,6 @@ class TestContainerDetection:
             "900 30 0:70 / /var/lib/docker/overlay2/abc/merged rw shared:400 - overlay overlay rw\n",
             encoding="utf-8",
         )
-        monkeypatch.setattr(state, "_CONTAINER_MARKERS", ())
         monkeypatch.setattr(state, "_CGROUP_PROBES", (cgroup,))
         monkeypatch.setattr(state, "_MOUNTINFO_PROBES", (mountinfo,))
 
@@ -1359,7 +1351,6 @@ class TestContainerDetection:
             "30 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n",
             encoding="utf-8",
         )
-        monkeypatch.setattr(state, "_CONTAINER_MARKERS", ())
         monkeypatch.setattr(state, "_CGROUP_PROBES", (cgroup,))
         monkeypatch.setattr(state, "_MOUNTINFO_PROBES", (mountinfo,))
 

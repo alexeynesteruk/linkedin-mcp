@@ -16,19 +16,18 @@ Skipped automatically when chromium is not installed; run locally after
 from __future__ import annotations
 
 import json
-
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from patchright.async_api import async_playwright
 
-from linkedin_mcp_server.core.exceptions import LinkedInScraperException
-from linkedin_mcp_server.scraping import job_pages
-from linkedin_mcp_server.scraping.content import PageContentReader
-from linkedin_mcp_server.scraping.job_pages import JobPageReader
-from linkedin_mcp_server.scraping.navigation import PageNavigator
-from linkedin_mcp_server.scraping.session import ScrapingSession
-from linkedin_mcp_server.scraping.text import JOB_TRACKER_EN_US
+from linkedin_mcp_server.core.exceptions import LinkedInOperationError
+from linkedin_mcp_server.linkedin import job_pages
+from linkedin_mcp_server.linkedin.content import PageContentReader
+from linkedin_mcp_server.linkedin.job_pages import JobPageReader
+from linkedin_mcp_server.linkedin.navigation import PageNavigator
+from linkedin_mcp_server.linkedin.session import PageSession
+from linkedin_mcp_server.linkedin.text import JOB_TRACKER_EN_US
 
 pytestmark = [
     pytest.mark.browser_dom,
@@ -162,7 +161,7 @@ async def act(page, html: str, job_id: str, item: str = UNSAVE) -> str:
     """Serve ``html`` as the saved tab and act on it the way the workflow does."""
     await page.goto(SAVED_URL)
     await page.set_content(html)
-    session = ScrapingSession(page)
+    session = PageSession(page)
     reader = JobPageReader(session, PageNavigator(session), PageContentReader(session))
     with patch.object(reader._navigator, "_navigate_to_page", new_callable=AsyncMock):
         return (await reader.act_on_tracker_card("saved", job_id, item)).outcome
@@ -208,7 +207,7 @@ async def test_a_tab_with_no_card_and_no_zero_count_may_not_have_loaded(dom_page
 async def test_a_tracker_in_another_language_is_refused_before_a_click(dom_page):
     html = tracker(card("111"), lang="fr")
 
-    with pytest.raises(LinkedInScraperException, match="not in English"):
+    with pytest.raises(LinkedInOperationError, match="not in English"):
         await act(dom_page, html, "111")
     assert await chosen(dom_page) == []
     assert await dom_page.locator("[data-mcp-tracker-menu]").count() == 0
@@ -296,7 +295,7 @@ async def test_the_page_budget_stops_the_walk(dom_page):
 
     await dom_page.goto(SAVED_URL)
     await dom_page.set_content(html)
-    session = ScrapingSession(dom_page)
+    session = PageSession(dom_page)
     reader = JobPageReader(session, PageNavigator(session), PageContentReader(session))
     with patch.object(reader._navigator, "_navigate_to_page", new_callable=AsyncMock):
         action = await reader.act_on_tracker_card("saved", "222", UNSAVE, max_pages=1)
@@ -321,7 +320,7 @@ async def test_a_listing_read_walks_the_pages_too(dom_page):
     )
     await dom_page.goto(SAVED_URL)
     await dom_page.set_content(html)
-    session = ScrapingSession(dom_page)
+    session = PageSession(dom_page)
     reader = JobPageReader(session, PageNavigator(session), PageContentReader(session))
     with patch.object(reader._navigator, "_navigate_to_page", new_callable=AsyncMock):
         listing = await reader.read_tracker_listing("saved", "222")
@@ -333,7 +332,7 @@ async def test_a_listing_read_walks_the_pages_too(dom_page):
 async def _listing(page, html: str, job_id: str):
     await page.goto(SAVED_URL)
     await page.set_content(html)
-    session = ScrapingSession(page)
+    session = PageSession(page)
     reader = JobPageReader(session, PageNavigator(session), PageContentReader(session))
     with patch.object(reader._navigator, "_navigate_to_page", new_callable=AsyncMock):
         return await reader.read_tracker_listing("saved", job_id)

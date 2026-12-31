@@ -908,6 +908,11 @@ def test_no_pii_in_logs(tmp_path, monkeypatch, caplog):
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS keychain only")
+@pytest.mark.skipif(
+    os.environ.get("GITHUB_ACTIONS") != "true"
+    and os.environ.get("LINKEDIN_MCP_TEST_KEYCHAIN") != "1",
+    reason="set LINKEDIN_MCP_TEST_KEYCHAIN=1 to exercise the real macOS Keychain",
+)
 def test_live_macos_keychain_throwaway_item(tmp_path):
     """Create and read a throwaway keychain item; never touch the real Chrome key."""
     service = f"LinkedInMCP-Test-{uuid.uuid4().hex[:8]} Safe Storage"

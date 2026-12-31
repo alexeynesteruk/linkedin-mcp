@@ -14,18 +14,19 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from patchright.async_api import BrowserType, async_playwright
 
-from linkedin_mcp_server.scraping.message_sender import (
-    MessageSender,
+from linkedin_mcp_server.linkedin.message_sender import (
     _MESSAGE_COMPOSER_STATE_JS,
     _PROFILE_MESSAGE_TARGET_JS,
+    _PROFILE_MESSAGE_TARGET_READY_JS,
+    MessageSender,
     _ProfileMessageTarget,
 )
-from linkedin_mcp_server.scraping.navigation import PageNavigator
-from linkedin_mcp_server.scraping.session import ScrapingSession
+from linkedin_mcp_server.linkedin.navigation import PageNavigator
+from linkedin_mcp_server.linkedin.session import PageSession
 
 
 def _sender(page) -> MessageSender:
-    session = ScrapingSession(page)
+    session = PageSession(page)
     return MessageSender(session, PageNavigator(session))
 
 
@@ -113,14 +114,16 @@ async def test_dom_page_launch_failure_skips_locally(monkeypatch):
         await fixture.__anext__()
 
 
-def _composer(*, identity: str, buttons: str = "", extra: str = "") -> str:
+def _composer(
+    *, identity: str, buttons: str = "", extra: str = "", editor: str = ""
+) -> str:
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>
       <main>
         <section role="dialog">
           {identity}
           <form>
             <div role="textbox" contenteditable="true"
-                 style="display:block;width:200px;height:30px"></div>
+                 style="display:block;width:200px;height:30px">{editor}</div>
             {buttons}
           </form>
         </section>
@@ -132,6 +135,11 @@ def _composer(*, identity: str, buttons: str = "", extra: str = "") -> str:
 
 async def _set_composer_content(page, html: str) -> None:
     await page.goto("https://www.linkedin.com/messaging/compose/?recipient=ACoAAB")
+    await page.set_content(html)
+
+
+async def _set_profile_content(page, html: str, profile: str = "testuser") -> None:
+    await page.goto(f"https://www.linkedin.com/in/{profile}/")
     await page.set_content(html)
 
 
@@ -327,6 +335,102 @@ class TestProfileMessageTargetDom:
 
         assert result == {"status": "unresolved"}
 
+    @pytest.mark.parametrize(
+        "inner",
+        [
+            '<section style="height:83px"><p>Open to volunteer for: Education</p>'
+            "</section>",
+            '<section style="height:158px"><img alt="" width="400" height="158">'
+            "</section>",
+        ],
+        ids=["volunteer-causes", "cover-image"],
+    )
+    async def test_resolves_top_card_around_a_section_without_heading_or_message(
+        self, dom_page, inner
+    ):
+        await _set_profile_content(
+            dom_page,
+            self._nested_page(
+                f"""{inner}
+                <div><a href="/in/testuser/"><h2>Test User</h2></a></div>
+                <div><a href="/messaging/compose/?recipient=ACoAAB">Message</a></div>"""
+            ),
+        )
+
+        result = await dom_page.evaluate(_PROFILE_MESSAGE_TARGET_JS)
+
+        assert result["status"] == "resolved"
+        assert result["displayName"] == "Test User"
+        assert result["composeHrefs"] == ["/messaging/compose/?recipient=ACoAAB"]
+
+    @pytest.mark.parametrize(
+        "top_card", ["", "<div></div>"], ids=["top-card-after", "top-card-unrendered"]
+    )
+    async def test_an_earlier_card_of_another_member_is_never_the_top_card(
+        self, dom_page, top_card
+    ):
+        second = (
+            """<section>
+              <a href="/in/testuser/"><h2>Test User</h2></a>
+              <a href="/messaging/compose/?recipient=ACoAAB">Message</a>
+            </section>"""
+            if top_card == ""
+            else top_card
+        )
+        await _set_profile_content(
+            dom_page,
+            f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><main>
+              <section>
+                <section style="height:80px">
+                  <img alt="" width="400" height="80">
+                </section>
+                <a href="/in/other/"><h2>Other User</h2></a>
+                <a href="/messaging/compose/?recipient=OTHER">Message</a>
+              </section>
+              {second}
+            </main></body></html>
+            """,
+        )
+
+        result = await dom_page.evaluate(_PROFILE_MESSAGE_TARGET_JS)
+        ready = await dom_page.evaluate(_PROFILE_MESSAGE_TARGET_READY_JS)
+
+        assert result == {"status": "unresolved"}
+        assert ready is False
+
+    @pytest.mark.parametrize(
+        ("heading_profile", "status"),
+        [
+            ("ACoAADdZSNYBiaacxEw6je-wVIKjGkKp-it0gD8", "resolved"),
+            ("ACoAADdZSNYBiaacxEw6je-wVIKjGkKp-it0gd8", "unresolved"),
+            (
+                "https://example.org/in/ACoAADdZSNYBiaacxEw6je-wVIKjGkKp-it0gD8",
+                "unresolved",
+            ),
+        ],
+        ids=["same-id", "id-differing-in-case", "foreign-origin"],
+    )
+    async def test_a_wrapper_card_needs_the_exact_profile_of_the_page(
+        self, dom_page, heading_profile, status
+    ):
+        href = (
+            heading_profile if "://" in heading_profile else f"/in/{heading_profile}/"
+        )
+        await _set_profile_content(
+            dom_page,
+            self._nested_page(
+                f"""<section style="height:158px"><img alt="" width="400" height="158">
+                </section>
+                <div><a href="{href}"><h2>Test User</h2></a></div>
+                <div><a href="/messaging/compose/?recipient=ACoAAB">Message</a></div>"""
+            ),
+            profile="ACoAADdZSNYBiaacxEw6je-wVIKjGkKp-it0gD8",
+        )
+
+        result = await dom_page.evaluate(_PROFILE_MESSAGE_TARGET_JS)
+
+        assert result["status"] == status
+
     async def test_nested_top_card_with_two_headings_fails_closed(self, dom_page):
         await _set_composer_content(
             dom_page,
@@ -339,26 +443,6 @@ class TestProfileMessageTargetDom:
         result = await dom_page.evaluate(_PROFILE_MESSAGE_TARGET_JS)
 
         assert result == {"status": "unresolved"}
-
-    async def test_resolves_top_card_containing_decorative_nested_section(
-        self, dom_page
-    ):
-        """A headingless decorative nested <section> inside the top card (#1529)
-        must not shadow the enclosing top card that holds the heading and compose link."""
-        await _set_composer_content(
-            dom_page,
-            self._nested_page(
-                """<section><figure><img alt="Cover banner"></figure></section>
-                <div><a href="/in/testuser/"><h2>Test User</h2></a></div>
-                <div><a href="/messaging/compose/?recipient=ACoAAB">Message</a></div>"""
-            ),
-        )
-
-        result = await dom_page.evaluate(_PROFILE_MESSAGE_TARGET_JS)
-
-        assert result["status"] == "resolved"
-        assert result["displayName"] == "Test User"
-        assert result["composeHrefs"] == ["/messaging/compose/?recipient=ACoAAB"]
 
 
 class TestMessageComposerDom:
@@ -963,3 +1047,199 @@ class TestMessageComposerDom:
             is None
         )
         assert await dom_page.evaluate("document.body.dataset.foreignKey") is None
+
+
+# The empty LinkedIn composer holds one empty paragraph, `<p><br></p>`
+# (measured live in a recipient-less probe, September 2026). Inserting a
+# multi-line message there with `insertText` gives `<p>` per line and
+# `<p><br></p>` per empty line, as it did live; the shapes below are what this
+# Chromium produces from that start, not copies of LinkedIn markup.
+_EMPTY_PARAGRAPH = "<p><br></p>"
+
+_COUNTING_BUTTON = (
+    '<button type="submit" onclick="event.preventDefault();'
+    "document.body.dataset.clicks = Number(document.body.dataset.clicks || 0) + 1"
+    '">Send</button>'
+)
+
+
+class TestMultiLineComposerDom:
+    @staticmethod
+    async def _open(page):
+        await _set_composer_content(
+            page,
+            _composer(
+                identity='<a href="https://www.linkedin.com/in/testuser/">Test</a>',
+                buttons=_COUNTING_BUTTON,
+                editor=_EMPTY_PARAGRAPH,
+            ),
+        )
+        await page.evaluate(
+            """() => {
+                const count = name => {
+                    document.body.dataset[name] =
+                        Number(document.body.dataset[name] || 0) + 1;
+                };
+                document.querySelector('form').addEventListener('submit', event => {
+                    event.preventDefault();
+                    count('submits');
+                });
+                document.querySelector('[role="textbox"]').addEventListener(
+                    'keydown', event => { if (event.key === 'Enter') count('enters'); }
+                );
+            }"""
+        )
+        sender = _sender(page)
+        owner = await sender._resolve_message_owner(
+            _message_target(), expected_route=page.url
+        )
+        assert owner is not None
+        return sender, owner
+
+    @staticmethod
+    async def _counters(page) -> dict:
+        return await page.evaluate(
+            """() => ({
+                clicks: document.body.dataset.clicks || '0',
+                submits: document.body.dataset.submits || '0',
+                enters: document.body.dataset.enters || '0',
+            })"""
+        )
+
+    @staticmethod
+    async def _editor_html(page) -> str:
+        return await page.locator('[role="textbox"]').evaluate("e => e.innerHTML")
+
+    async def test_two_lines_are_written_and_clicked_once(self, dom_page):
+        message = "Line one\nLine two"
+        sender, owner = await self._open(dom_page)
+
+        written = await sender._write_verified_message(
+            message, target=_message_target(), owner=owner
+        )
+        ready = await sender._wait_for_verified_submit(
+            message, target=_message_target(), owner=owner
+        )
+        before = await self._counters(dom_page)
+        html = await self._editor_html(dom_page)
+        submitted = await sender._submit_verified_message(
+            message, target=_message_target(), owner=owner
+        )
+        after = await self._counters(dom_page)
+        await sender._dispose_message_owner(owner)
+
+        assert html == "<p>Line one</p><p>Line two</p>"
+        assert (written, ready, submitted) == ("written", True, "clicked")
+        assert before == {"clicks": "0", "submits": "0", "enters": "0"}
+        assert after == {"clicks": "1", "submits": "0", "enters": "0"}
+
+    @pytest.mark.parametrize("message", ["a\n\nb", "a\n\n\nb"])
+    async def test_empty_lines_are_written_and_clicked(self, dom_page, message):
+        sender, owner = await self._open(dom_page)
+
+        written = await sender._write_verified_message(
+            message, target=_message_target(), owner=owner
+        )
+        submitted = await sender._submit_verified_message(
+            message, target=_message_target(), owner=owner
+        )
+        await sender._dispose_message_owner(owner)
+
+        assert (written, submitted) == ("written", "clicked")
+        assert (await self._counters(dom_page))["clicks"] == "1"
+
+    async def test_space_stored_as_nbsp_still_belongs_to_the_message(self, dom_page):
+        message = "line \nnext"
+        sender, owner = await self._open(dom_page)
+
+        written = await sender._write_verified_message(
+            message, target=_message_target(), owner=owner
+        )
+        html = await self._editor_html(dom_page)
+        await sender._dispose_message_owner(owner)
+
+        assert html == "<p>line&nbsp;</p><p>next</p>"
+        assert written == "written"
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            "editor.insertAdjacentHTML('beforeend', '<p>Author draft</p>')",
+            "editor.firstChild.replaceChildren("
+            "Object.assign(document.createElement('span'), {textContent: 'Line one'}))",
+            "editor.innerHTML = '<p>Line one<br>Line two</p>'",
+            "editor.firstChild.replaceWith("
+            "Object.assign(document.createElement('div'), {textContent: 'Line one'}))",
+            "editor.append(document.createComment('note'))",
+            "editor.firstChild.replaceWith('Line one')",
+            "editor.firstChild.setAttribute('dir', 'ltr')",
+        ],
+        ids=[
+            "appended-paragraph",
+            "line-in-span",
+            "br-joined-lines",
+            "root-div",
+            "root-comment",
+            "root-text",
+            "paragraph-attribute",
+        ],
+    )
+    async def test_foreign_content_after_write_is_never_sent_or_cleared(
+        self, dom_page, change
+    ):
+        message = "Line one\nLine two"
+        sender, owner = await self._open(dom_page)
+        written = await sender._write_verified_message(
+            message, target=_message_target(), owner=owner
+        )
+        await dom_page.locator('[role="textbox"]').evaluate(
+            f"editor => {{ {change}; }}"
+        )
+        changed = await self._editor_html(dom_page)
+
+        ready = await sender._wait_for_verified_submit(
+            message, target=_message_target(), owner=owner
+        )
+        submitted = await sender._submit_verified_message(
+            message, target=_message_target(), owner=owner
+        )
+        await sender._cleanup_owned_message(message, owner)
+        await sender._dispose_message_owner(owner)
+
+        assert written == "written"
+        assert (ready, submitted) == (False, "invalid")
+        assert (await self._counters(dom_page))["clicks"] == "0"
+        assert await self._editor_html(dom_page) == changed
+
+    async def test_removed_empty_line_is_never_sent(self, dom_page):
+        message = "a\n\nb"
+        sender, owner = await self._open(dom_page)
+        written = await sender._write_verified_message(
+            message, target=_message_target(), owner=owner
+        )
+        await dom_page.locator('[role="textbox"] p:nth-child(2)').evaluate(
+            "paragraph => paragraph.remove()"
+        )
+
+        submitted = await sender._submit_verified_message(
+            message, target=_message_target(), owner=owner
+        )
+        await sender._dispose_message_owner(owner)
+
+        assert (written, submitted) == ("written", "invalid")
+        assert (await self._counters(dom_page))["clicks"] == "0"
+        assert await self._editor_html(dom_page) == "<p>a</p><p>b</p>"
+
+    async def test_cleanup_empties_an_owned_multi_line_message(self, dom_page):
+        message = "Line one\n\nLine two"
+        sender, owner = await self._open(dom_page)
+        written = await sender._write_verified_message(
+            message, target=_message_target(), owner=owner
+        )
+
+        await sender._cleanup_owned_message(message, owner)
+        await sender._dispose_message_owner(owner)
+
+        assert written == "written"
+        assert await self._editor_html(dom_page) == ""
+        assert (await self._counters(dom_page))["clicks"] == "0"

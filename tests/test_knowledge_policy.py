@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-
 _ROOT = Path(__file__).resolve().parent.parent
 _POINTER = (
     "- Before changing repository knowledge, invariant comments, or temporary "

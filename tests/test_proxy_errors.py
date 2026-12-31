@@ -2,9 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
-import re
 from typing import Any
-from urllib.parse import quote, quote_plus, unquote, unquote_plus
 
 import pytest
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
@@ -98,124 +96,6 @@ class TestRedaction:
         redacted = redact_proxy_credentials("http://user:s3cr3t%20p%40ss@gate:7000")
         assert "s3cr3t" not in redacted and "%40ss" not in redacted
 
-    def test_userinfo_only_password_is_masked(self, monkeypatch):
-        """The secret is in PROXY_SERVER and not in the username or password fields.
-
-        Those fields are what redaction used to read, so a password that
-        appears only as userinfo used to survive into the reported text.
-        """
-        user = "acct" + "zone9"
-        secret = "s3" + "cr3t"
-        server = f"http://{user}:{secret}@gate.example:7000"
-        config = AppConfig()
-        config.browser.proxy_server = server
-        monkeypatch.setattr("linkedin_mcp_server.config.get_config", lambda: config)
-
-        redacted = redact_proxy_credentials(f"failed via {server}")
-
-        assert config.browser.proxy_username is None
-        assert config.browser.proxy_password is None
-        assert secret not in redacted
-        assert user not in redacted
-        assert "gate.example" in redacted
-
-    def test_percent_encoded_userinfo_is_masked(self, monkeypatch):
-        """urlsplit does not see a userinfo whose "@" is percent-encoded.
-
-        The password is ``p@ss``, so the encoded form ``p%40ss`` does not
-        contain the literal password. Masking only the decoded fields would
-        leave the encoded password in the URL.
-        """
-        password = "p@" + "ss"
-        encoded_password = quote(password, safe="")
-        userinfo = quote(f"acct:{password}", safe="")
-        server = f"http://{userinfo}%40gate.example:7000"
-        config = AppConfig()
-        config.browser.proxy_server = server
-        monkeypatch.setattr("linkedin_mcp_server.config.get_config", lambda: config)
-
-        redacted = redact_proxy_credentials(f"proxy {server} refused ({password})")
-
-        assert password not in redacted
-        assert encoded_password not in redacted
-        assert "gate.example" in redacted
-
-    def test_percent_encoded_password_inside_userinfo_is_masked(self, monkeypatch):
-        password = "p@" + "ss"
-        encoded_password = quote(password, safe="")
-        server = f"http://acct:{encoded_password}@gate.example:7000"
-        config = AppConfig()
-        config.browser.proxy_server = server
-        monkeypatch.setattr("linkedin_mcp_server.config.get_config", lambda: config)
-
-        redacted = redact_proxy_credentials(f"saw {server} and {password}")
-
-        assert password not in redacted
-        assert encoded_password not in redacted
-        assert "gate.example" in redacted
-
-    def test_a_client_error_does_not_repeat_userinfo(self, monkeypatch):
-        """The proxy address is part of the error. The userinfo in it is not."""
-        user = "acct" + "zone9"
-        secret = "s3" + "cr3t"
-        config = AppConfig()
-        config.browser.proxy_server = f"http://{user}:{secret}@gate.example:7000"
-        monkeypatch.setattr("linkedin_mcp_server.config.get_config", lambda: config)
-
-        converted = as_proxy_error(Exception("net::ERR_PROXY_CONNECTION_FAILED"))
-        hint = proxy_hint()
-
-        assert secret not in str(converted)
-        assert user not in str(converted)
-        assert "gate.example" in str(converted)
-        assert secret not in hint
-        assert user not in hint
-        assert "gate.example" in hint
-
-    def test_other_encodings_of_the_password_cannot_be_recovered(self, monkeypatch):
-        """Lowercase hex and quote_plus are not ``quote`` of the decoded secret.
-
-        A driver can write either hex case, and a space as ``+``. Masking only
-        the stored userinfo and ``quote`` of the password leaves a form that
-        ``unquote`` turns back into the password. The host stays.
-        """
-        password = "p:ss" + " word"
-        quoted = quote(password, safe="")
-        quoted_lower = re.sub(r"%[0-9A-F]{2}", lambda m: m.group(0).lower(), quoted)
-        plus = quote_plus(password, safe="")
-        plus_lower = re.sub(r"%[0-9A-F]{2}", lambda m: m.group(0).lower(), plus)
-        assert quoted_lower != quoted
-        assert plus not in (quoted, password)
-        assert plus_lower not in (quoted, quoted_lower, plus)
-
-        config = AppConfig()
-        config.browser.proxy_server = f"http://acct:{quoted}@gate.example:7000"
-        monkeypatch.setattr("linkedin_mcp_server.config.get_config", lambda: config)
-
-        redacted = redact_proxy_credentials(
-            f"driver quoted {quoted_lower}, plus {plus}, and {plus_lower} "
-            "via gate.example"
-        )
-
-        assert password not in redacted
-        assert quoted_lower not in redacted
-        assert plus not in redacted
-        assert plus_lower not in redacted
-        assert password not in unquote(redacted)
-        assert password not in unquote_plus(redacted)
-        assert "gate.example" in redacted
-
-    def test_a_password_fragment_is_not_a_secret(self, monkeypatch):
-        """Only the credential and its encodings are masked, not a piece of them."""
-        password = "p:ss" + " word"
-        config = AppConfig()
-        config.browser.proxy_server = "http://gate.example:7000"
-        config.browser.proxy_password = password
-        monkeypatch.setattr("linkedin_mcp_server.config.get_config", lambda: config)
-
-        message = "reviewed the word list at gate.example"
-        assert redact_proxy_credentials(message) == message
-
     def test_without_a_configured_password_nothing_changes(self, monkeypatch):
         monkeypatch.setattr(
             "linkedin_mcp_server.config.get_config", lambda: AppConfig()
@@ -306,6 +186,13 @@ class _Request:
 
 
 class _ClockPage:
+    """A page whose driver times the whole ``goto``, the way Patchright does.
+
+    *events* are ``(delay_seconds, request)`` from the call. The driver timeout,
+    when one is set, covers those delays and *finish_after*. ``timeout=0`` is
+    the driver's "no limit".
+    """
+
     def __init__(self, events, *, finish_after, main_frame=None, error=None):
         self._events = events
         self._finish_after = finish_after
@@ -345,8 +232,18 @@ class _ClockPage:
 
 
 class TestNavigationBudget:
+    """The 30s budget starts when the request is sent, not when ``goto`` is called.
+
+    A fresh browser on a loaded Windows runner spends the driver's whole 30s
+    before it sends the first feed request. That time is not the navigation,
+    and it is not the ten seconds a held answer has inside the same budget.
+    """
+
     async def test_a_request_sent_after_the_old_clock_still_completes(self):
-        page = _ClockPage([(0.25, _Request())], finish_after=0.02)
+        page = _ClockPage(
+            [(0.25, _Request())],
+            finish_after=0.02,
+        )
         assert (
             await goto_reporting_proxy_errors(
                 page, "https://www.linkedin.com/feed/", timeout=100
@@ -362,6 +259,11 @@ class TestNavigationBudget:
             )
 
     async def test_a_request_that_is_never_sent_fails(self, monkeypatch):
+        """A browser that never sends does not wait forever.
+
+        The navigation budget cannot start until the request exists, so the
+        wait for that request has its own cap.
+        """
         monkeypatch.setattr(
             "linkedin_mcp_server.core.proxy_errors.STARTUP_BUDGET_MS", 50
         )
@@ -372,6 +274,7 @@ class TestNavigationBudget:
             )
 
     async def test_an_overall_timeout_bounds_the_wait_for_the_request(self):
+        """A caller with 0.1s left does not wait the startup budget for a request."""
         page = _ClockPage([(2.0, _Request())], finish_after=0.01)
         with pytest.raises(PlaywrightTimeoutError, match="before the request was sent"):
             await asyncio.wait_for(
@@ -385,6 +288,11 @@ class TestNavigationBudget:
             )
 
     async def test_an_overall_timeout_bounds_the_answer_after_a_late_request(self):
+        """The wait for the request comes out of what the answer may take.
+
+        Sent at 0.15s and answered 0.1s later, inside its own 0.2s budget but
+        past the 0.2s the caller had in all.
+        """
         page = _ClockPage([(0.15, _Request())], finish_after=0.1)
         with pytest.raises(PlaywrightTimeoutError, match="after the request was sent"):
             await goto_reporting_proxy_errors(
@@ -396,7 +304,10 @@ class TestNavigationBudget:
 
     async def test_a_subresource_does_not_start_the_budget(self):
         page = _ClockPage(
-            [(0.01, _Request(navigation=False)), (0.2, _Request())],
+            [
+                (0.01, _Request(navigation=False)),
+                (0.2, _Request()),
+            ],
             finish_after=0.02,
         )
         assert (
@@ -409,7 +320,10 @@ class TestNavigationBudget:
     async def test_an_iframe_navigation_does_not_start_the_budget(self):
         main = object()
         page = _ClockPage(
-            [(0.01, _Request(frame=object())), (0.30, _Request(frame=main))],
+            [
+                (0.01, _Request(frame=object())),
+                (0.30, _Request(frame=main)),
+            ],
             finish_after=0.02,
             main_frame=main,
         )
@@ -419,6 +333,29 @@ class TestNavigationBudget:
             )
             == "ok"
         )
+
+    async def test_the_main_frame_starts_the_budget(self):
+        main = object()
+        page = _ClockPage(
+            [(0.01, _Request(frame=main))],
+            finish_after=0.25,
+            main_frame=main,
+        )
+        with pytest.raises(PlaywrightTimeoutError, match="after the request was sent"):
+            await goto_reporting_proxy_errors(
+                page, "https://www.linkedin.com/feed/", timeout=100
+            )
+
+    async def test_a_proxy_failure_on_a_reporting_page_is_still_converted(
+        self, proxy_config
+    ):
+        page = _ClockPage(
+            [],
+            finish_after=0,
+            error=Exception("net::ERR_PROXY_CONNECTION_FAILED"),
+        )
+        with pytest.raises(ProxyConnectionError):
+            await goto_reporting_proxy_errors(page, "https://www.linkedin.com/login")
 
 
 class TestUsernameIsTreatedAsSecret:

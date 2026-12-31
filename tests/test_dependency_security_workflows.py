@@ -23,8 +23,11 @@ _SPEC.loader.exec_module(run_uv_audit)
 _CI_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
 _AUDIT_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "dependency-audit.yml"
 _RELEASE_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "release.yml"
+_EVIDENCE_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "differential-evidence.yml"
+_FORWARDER_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "forwarder-compat.yml"
+_MCP_REGISTRY_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "mcp-registry.yml"
 _DEPENDENCY_REVIEW = (
-    "actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0"
+    "actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1"
 )
 _ACTION_PIN = re.compile(r"uses:\s+[^@\s]+@([0-9a-f]{40})\s+#\s+v\S+")
 
@@ -122,7 +125,8 @@ def test_dependency_audit_is_scheduled_manual_and_informational() -> None:
     assert "push" not in triggers
     assert audit["strategy"]["fail-fast"] is False
     assert audit["strategy"]["matrix"]["scope"] == ["runtime", "full"]
-    assert audit["steps"][1]["with"]["version"] == "0.12.13"
+    # An exact release, so a new uv cannot change the audit output on its own.
+    assert re.fullmatch(r"\d+\.\d+\.\d+", audit["steps"][1]["with"]["version"])
     assert audit["steps"][1]["with"]["enable-cache"] is False
     assert "scripts/run_uv_audit.py" in audit["steps"][2]["run"]
     assert audit["steps"][3]["if"] == "always()"
@@ -314,15 +318,28 @@ def test_full_audit_includes_the_development_group(
 
 
 def test_new_workflow_actions_are_sha_pinned() -> None:
-    for path in (_CI_WORKFLOW, _AUDIT_WORKFLOW, _RELEASE_WORKFLOW):
+    for path in (
+        _CI_WORKFLOW,
+        _AUDIT_WORKFLOW,
+        _RELEASE_WORKFLOW,
+        _EVIDENCE_WORKFLOW,
+        _FORWARDER_WORKFLOW,
+        _MCP_REGISTRY_WORKFLOW,
+    ):
         workflow = path.read_text(encoding="utf-8")
-        uses = [line for line in workflow.splitlines() if "uses:" in line]
+        uses = [
+            line
+            for line in workflow.splitlines()
+            if "uses:" in line and "uses: ./" not in line
+        ]
         assert uses
         assert all(_ACTION_PIN.search(line) for line in uses)
 
 
 def test_dependency_review_source_is_registered() -> None:
-    registry = (_REPO_ROOT / "btca.config.jsonc").read_text(encoding="utf-8")
+    registry = (_REPO_ROOT / ".agents" / "btca.config.jsonc").read_text(
+        encoding="utf-8"
+    )
 
     assert '"name": "githubDependencyReviewAction"' in registry
     assert '"url": "https://github.com/actions/dependency-review-action"' in registry

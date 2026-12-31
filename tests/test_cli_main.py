@@ -3,6 +3,7 @@
 import importlib.metadata
 import json
 import logging
+import threading
 from typing import Literal
 from unittest.mock import AsyncMock, MagicMock
 
@@ -163,6 +164,7 @@ def test_choosing_http_at_the_prompt_warns_about_an_exposed_bind(
         is_interactive=True, transport="stdio", transport_explicitly_set=False
     )
     config.server.host = "0.0.0.0"
+    config.server.allow_unauthenticated_http = True
     _patch_main_dependencies(monkeypatch, config)
     monkeypatch.setattr(
         "linkedin_mcp_server.cli_main.choose_transport_interactive",
@@ -910,7 +912,6 @@ def test_clear_profile_and_exit_clears_all_auth_state(
     assert "authentication state cleared" in captured.out.lower()
 
 
-@pytest.mark.usefixtures("host_runtime")
 class TestForwardingToASharedOwner:
     """Which server this process builds, and what it does when there is no owner.
 
@@ -938,8 +939,8 @@ class TestForwardingToASharedOwner:
 
     @staticmethod
     def _outcome(attachment):
-        from linkedin_mcp_server.daemon import OwnerLookup, OwnerState
-        from linkedin_mcp_server.daemon_election import ElectionOutcome
+        from linkedin_mcp_server.daemon.discovery import OwnerLookup, OwnerState
+        from linkedin_mcp_server.daemon.election import ElectionOutcome
 
         state = OwnerState.ATTACHABLE if attachment else OwnerState.ABSENT
         return ElectionOutcome(OwnerLookup(state=state, attachment=attachment))
@@ -959,7 +960,7 @@ class TestForwardingToASharedOwner:
         # The default. Electing an owner here would cost every user a detached
         # process for a feature they did not ask for.
         asked = MagicMock()
-        monkeypatch.setattr("linkedin_mcp_server.daemon_election.obtain_owner", asked)
+        monkeypatch.setattr("linkedin_mcp_server.daemon.election.obtain_owner", asked)
 
         assert cli_main._obtain_shared_owner(self._config(daemon_enabled=False)) is None
         asked.assert_not_called()
@@ -970,7 +971,7 @@ class TestForwardingToASharedOwner:
         # An explicit HTTP bind is already one server for many clients, so there
         # is nothing left for a daemon to deduplicate.
         asked = MagicMock()
-        monkeypatch.setattr("linkedin_mcp_server.daemon_election.obtain_owner", asked)
+        monkeypatch.setattr("linkedin_mcp_server.daemon.election.obtain_owner", asked)
         config = self._config(daemon_enabled=True, transport="streamable-http")
 
         assert cli_main._obtain_shared_owner(config) is None
@@ -983,7 +984,7 @@ class TestForwardingToASharedOwner:
         # it had before. Nothing about the profile or an owner may be looked up.
         asked = MagicMock()
         looked_up = MagicMock()
-        monkeypatch.setattr("linkedin_mcp_server.daemon_election.obtain_owner", asked)
+        monkeypatch.setattr("linkedin_mcp_server.daemon.election.obtain_owner", asked)
         monkeypatch.setattr("linkedin_mcp_server.cli_main.get_profile_dir", looked_up)
         config = self._config(daemon_enabled=True)
         config.browser.chrome_path = "/opt/custom/chrome"
@@ -1009,21 +1010,21 @@ class TestForwardingToASharedOwner:
             for name in ("obtain_owner", "prepare", "lock", "read", "backend")
         }
         monkeypatch.setattr(
-            "linkedin_mcp_server.daemon_election.obtain_owner",
+            "linkedin_mcp_server.daemon.election.obtain_owner",
             effects["obtain_owner"],
         )
         monkeypatch.setattr(
-            "linkedin_mcp_server.daemon_descriptor.prepare_daemon_state",
+            "linkedin_mcp_server.daemon.descriptor.prepare_daemon_state",
             effects["prepare"],
         )
         monkeypatch.setattr(
-            "linkedin_mcp_server.daemon_descriptor.read", effects["read"]
+            "linkedin_mcp_server.daemon.descriptor.read", effects["read"]
         )
         monkeypatch.setattr(
-            "linkedin_mcp_server.daemon_lock.DaemonLock.__init__", effects["lock"]
+            "linkedin_mcp_server.daemon.lock.DaemonLock.__init__", effects["lock"]
         )
         monkeypatch.setattr(
-            "linkedin_mcp_server.daemon_proxy.DaemonProxyBackend.__init__",
+            "linkedin_mcp_server.daemon.proxy.DaemonProxyBackend.__init__",
             effects["backend"],
         )
         monkeypatch.setattr(
@@ -1050,7 +1051,7 @@ class TestForwardingToASharedOwner:
 
         profile = tmp_path / "profile"
         elected = MagicMock(return_value=self._outcome(None))
-        monkeypatch.setattr("linkedin_mcp_server.daemon_election.obtain_owner", elected)
+        monkeypatch.setattr("linkedin_mcp_server.daemon.election.obtain_owner", elected)
         monkeypatch.setattr(
             "linkedin_mcp_server.cli_main.get_profile_dir", lambda: profile
         )
@@ -1075,7 +1076,7 @@ class TestForwardingToASharedOwner:
         # is the one attachment the proxy backend refuses to be built around.
         attachment.control_only = False
         monkeypatch.setattr(
-            "linkedin_mcp_server.daemon_election.obtain_owner",
+            "linkedin_mcp_server.daemon.election.obtain_owner",
             lambda *_args, **_kwargs: self._outcome(attachment),
         )
         monkeypatch.setattr(
@@ -1086,7 +1087,9 @@ class TestForwardingToASharedOwner:
 
         # Through the backend the proxy layer is built from, which is what now
         # carries it. The claim is unchanged: the election's answer survives.
-        assert found is not None
+        from linkedin_mcp_server.daemon.proxy import DaemonProxyBackend
+
+        assert isinstance(found, DaemonProxyBackend)
         assert found.attachment is attachment
 
     def test_a_failed_election_leaves_this_process_driving_its_own_browser(
@@ -1097,7 +1100,7 @@ class TestForwardingToASharedOwner:
         # exists to remove. A client that refused to start would fail where
         # nobody reads the reason, so the warning is what has to carry it.
         monkeypatch.setattr(
-            "linkedin_mcp_server.daemon_election.obtain_owner",
+            "linkedin_mcp_server.daemon.election.obtain_owner",
             lambda *_args, **_kwargs: self._outcome(None),
         )
         monkeypatch.setattr(
@@ -1117,7 +1120,7 @@ class TestForwardingToASharedOwner:
         def explode(*_args, **_kwargs):
             raise RuntimeError("the lock is on a filesystem without locking")
 
-        monkeypatch.setattr("linkedin_mcp_server.daemon_election.obtain_owner", explode)
+        monkeypatch.setattr("linkedin_mcp_server.daemon.election.obtain_owner", explode)
         monkeypatch.setattr(
             "linkedin_mcp_server.cli_main.get_profile_dir", lambda: tmp_path / "profile"
         )
@@ -1139,7 +1142,7 @@ class TestForwardingToASharedOwner:
         # runs. Stubbing `_obtain_shared_owner` would let it go on discarding the
         # outcome — the bug this PR fixes — while this test still passed.
         monkeypatch.setattr(
-            "linkedin_mcp_server.daemon_election.obtain_owner",
+            "linkedin_mcp_server.daemon.election.obtain_owner",
             lambda *_args, **_kwargs: self._outcome(attachment),
         )
         monkeypatch.setattr(
@@ -1172,49 +1175,11 @@ class TestForwardingToASharedOwner:
             lambda **kwargs: built.update(kwargs) or MagicMock(),
         )
 
-        monkeypatch.delenv("LINKEDIN_HTTP_TOKEN", raising=False)
-
         cli_main.main([])
 
-        assert set(built) == {"tool_timeout"}
-
-    def test_http_app_token_is_handed_to_the_direct_server(
-        self, monkeypatch: pytest.MonkeyPatch
-    ):
-        config = self._config(daemon_enabled=False, transport="streamable-http")
-        config.server.transport_explicitly_set = True
-        _patch_main_dependencies(monkeypatch, config)
-        monkeypatch.setenv("LINKEDIN_HTTP_TOKEN", "  app-token  ")
-        monkeypatch.setattr(
-            "linkedin_mcp_server.cli_main._obtain_shared_owner", lambda _config: None
-        )
-        built = {}
-        monkeypatch.setattr(
-            "linkedin_mcp_server.cli_main.create_mcp_server",
-            lambda **kwargs: built.update(kwargs) or MagicMock(),
-        )
-
-        cli_main.main([])
-
-        assert built["http_auth_token"] == "app-token"
-        assert "auth_token" not in built
-
-    @pytest.mark.parametrize("token", ["", "  \t "])
-    def test_a_blank_http_token_never_starts_an_unauthenticated_server(
-        self, monkeypatch, capsys, token
-    ):
-        config = self._config(daemon_enabled=False, transport="streamable-http")
-        _patch_main_dependencies(monkeypatch, config)
-        monkeypatch.setenv("LINKEDIN_HTTP_TOKEN", token)
-        build = MagicMock()
-        monkeypatch.setattr(cli_main, "create_mcp_server", build)
-
-        with pytest.raises(SystemExit) as stopped:
-            cli_main.main([])
-
-        assert stopped.value.code == 1
-        assert "LINKEDIN_HTTP_TOKEN" in capsys.readouterr().err
-        build.assert_not_called()
+        assert {name for name, value in built.items() if value is not None} == {
+            "tool_timeout"
+        }
 
     def test_an_interactively_chosen_http_transport_elects_no_daemon(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1240,7 +1205,7 @@ class TestForwardingToASharedOwner:
             called.append(True)
             raise RuntimeError("no owner")
 
-        monkeypatch.setattr("linkedin_mcp_server.daemon_election.obtain_owner", record)
+        monkeypatch.setattr("linkedin_mcp_server.daemon.election.obtain_owner", record)
         monkeypatch.setattr(
             "linkedin_mcp_server.cli_main.choose_transport_interactive",
             lambda: "streamable-http",
@@ -1341,8 +1306,9 @@ class _Owner:
     ):
         import httpx2
 
-        from linkedin_mcp_server import daemon_descriptor, daemon_liveness
-        from linkedin_mcp_server.daemon_owner import create_owner_server
+        from linkedin_mcp_server.daemon import descriptor as daemon_descriptor
+        from linkedin_mcp_server.daemon import liveness as daemon_liveness
+        from linkedin_mcp_server.daemon.owner import create_owner_server
         from linkedin_mcp_server.session_state import auth_root_dir, get_runtime_id
 
         self.events: list[tuple] = []
@@ -1354,30 +1320,30 @@ class _Owner:
         self.port = 49152
         profile.mkdir(parents=True, exist_ok=True)
         auth_root = auth_root_dir(profile)
-        daemon_descriptor.publish(
-            auth_root,
-            daemon_descriptor.build(
-                instance_id=self.instance,
-                package_version="4.20.0",
-                runtime_id=get_runtime_id(),
-                profile=profile,
-                host=self.HOST,
-                port=self.port,
-                path="/mcp",
-                token=self.token,
-                # Another configuration than the client's: retirement is about
-                # the browser, not about whether this client could use it.
-                config=AppConfig(),
-                log_path=auth_root / "daemon.log",
-            ),
-            self.token,
+        descriptor = daemon_descriptor.build(
+            instance_id=self.instance,
+            package_version="4.20.0",
+            runtime_id=get_runtime_id(),
+            profile=profile,
+            host=self.HOST,
+            port=self.port,
+            path="/mcp",
+            token=self.token,
+            # Another configuration than the client's: retirement is about
+            # the browser, not about whether this client could use it.
+            config=AppConfig(),
+            log_path=auth_root / "daemon.log",
         )
+        daemon_descriptor.prepare(auth_root, descriptor, self.token)
+        daemon_descriptor.commit_prepared(auth_root, self.instance)
         self.liveness = daemon_liveness.get_liveness()
         self.liveness.serving_as(self.instance)
+        # Committed just above, so admission is open, as for the real owner.
+        self.liveness.the_endpoint_is_live()
 
         def stand_down() -> None:
             # What `run_owner`'s own callback does.
-            self.liveness.retire("turnover")
+            self.liveness.turn_over()
             self.turnover.append("asked")
 
         self.app = create_owner_server(
@@ -1400,7 +1366,7 @@ class _Owner:
 
         if bridged:
             monkeypatch.setattr(
-                "linkedin_mcp_server.daemon_owner.direct_http_client",
+                "linkedin_mcp_server.daemon.owner.direct_http_client",
                 lambda *, timeout: httpx2.Client(
                     transport=Bridge(), trust_env=False, timeout=timeout
                 ),
@@ -1436,46 +1402,63 @@ class _Owner:
             content=content,
         )
 
+    def admit_a_call(self, *, running: bool) -> None:
+        """Count one admitted call, *running* in its tool body or still queued.
+
+        Decided through the owner's own core but with no task started, because
+        these tests have no event loop of their own to start one on.
+        """
+        import time
+
+        from linkedin_mcp_server.daemon.core import owner as lifecycle
+        from linkedin_mcp_server.daemon.liveness import new_call_id
+
+        call_id = new_call_id()
+        state, _effects = lifecycle.on_event(
+            self.liveness.state, lifecycle.Admit(call_id, time.monotonic())
+        )
+        if running:
+            state, _effects = lifecycle.on_event(state, lifecycle.BodyBegan(call_id))
+        self.liveness._state = state
+
     def sent_only_the_idle_only_request(self) -> bool:
-        from linkedin_mcp_server.daemon_owner import STAND_DOWN_PATH
+        from linkedin_mcp_server.daemon.owner import STAND_DOWN_PATH
 
         return [(m, path, json.loads(body)) for m, path, body in self.requests] == [
             (
                 "POST",
                 STAND_DOWN_PATH,
-                {
-                    "only_if_idle": True,
-                    "protocol": _protocol(),
-                    "instance": self.instance,
-                },
+                {"version": 1, "mode": "idle_only", "instance": self.instance},
             )
         ]
 
 
 def _protocol() -> int:
-    from linkedin_mcp_server.daemon_descriptor import PROTOCOL_VERSION
+    from linkedin_mcp_server.daemon.descriptor import PROTOCOL_VERSION
 
     return PROTOCOL_VERSION
 
 
-@pytest.mark.usefixtures("host_runtime")
 class TestRetiringASharedBrowser:
     """--logout, --login and --import-from-browser under a shared browser.
 
     The contract: ask only after the user confirms, retire only an owner with
-    nothing in flight or queued, never fall back to the unconditional
-    stand-down, never describe a request that may have been sent as unsent,
+    nothing in flight or queued, never fall back to a turnover, never
+    describe a request that may have been sent as unsent,
     and change the profile only once its lease is held.
     """
 
     @pytest.fixture(autouse=True)
     def _machine(self, monkeypatch, tmp_path, isolate_profile_dir):
-        from linkedin_mcp_server import daemon_descriptor
+        from linkedin_mcp_server.daemon import descriptor as daemon_descriptor
+        from linkedin_mcp_server.private_state import harden_directory
         from linkedin_mcp_server.storage_class import Classification, StorageClass
 
         # Every daemon file under a home of this test's own, never the real one.
+        # Hardened rather than created: on Windows the daemon refuses a home
+        # whose access list is still inherited, as no real profile root is.
         self.home = tmp_path / "home"
-        self.home.mkdir()
+        harden_directory(self.home)
         monkeypatch.setattr(daemon_descriptor, "_account_home", lambda: self.home)
         monkeypatch.setattr(
             "linkedin_mcp_server.storage_class.classify",
@@ -1590,7 +1573,9 @@ class TestRetiringASharedBrowser:
         self._seed_session()
         owner = self._owner()
         looked = MagicMock(side_effect=AssertionError("looked for an owner"))
-        self.monkeypatch.setattr("linkedin_mcp_server.daemon.look_up_owner", looked)
+        self.monkeypatch.setattr(
+            "linkedin_mcp_server.daemon.discovery.look_up_owner", looked
+        )
         entries_before = sorted(p.name for p in self.home.rglob("*"))
         prompts = self._answers("y")
 
@@ -1612,7 +1597,7 @@ class TestRetiringASharedBrowser:
         owner = None
         if recorded != "nothing":
             owner = self._owner()
-            from linkedin_mcp_server import daemon_descriptor
+            from linkedin_mcp_server.daemon import descriptor as daemon_descriptor
             from linkedin_mcp_server.session_state import auth_root_dir
 
             path = daemon_descriptor.descriptor_path(auth_root_dir(self.profile))
@@ -1637,7 +1622,7 @@ class TestRetiringASharedBrowser:
     def test_an_unreadable_record_is_said_once_and_the_lease_decides(
         self, damage, capsys
     ):
-        from linkedin_mcp_server import daemon_descriptor
+        from linkedin_mcp_server.daemon import descriptor as daemon_descriptor
         from linkedin_mcp_server.session_state import auth_root_dir
 
         self._seed_session()
@@ -1649,7 +1634,7 @@ class TestRetiringASharedBrowser:
             daemon_descriptor.token_path(auth_root, owner.instance).write_text("x")
         else:
             self.monkeypatch.setattr(
-                "linkedin_mcp_server.daemon.look_up_owner",
+                "linkedin_mcp_server.daemon.discovery.look_up_owner",
                 MagicMock(side_effect=OSError("state storage went away")),
             )
         prompts = self._answers("y")
@@ -1663,14 +1648,14 @@ class TestRetiringASharedBrowser:
         assert not self._session_intact()
 
     def test_an_owner_of_another_protocol_is_never_asked(self, capsys):
-        from linkedin_mcp_server import daemon_descriptor
+        from linkedin_mcp_server.daemon import descriptor as daemon_descriptor
         from linkedin_mcp_server.session_state import auth_root_dir
 
         self._seed_session()
         owner = self._owner()
         path = daemon_descriptor.descriptor_path(auth_root_dir(self.profile))
         raw = json.loads(path.read_text())
-        raw["protocol_version"] = _protocol() - 1
+        raw["protocol_version"] = _protocol() + 1
         path.write_text(json.dumps(raw))
         prompts = self._answers("y")
 
@@ -1817,7 +1802,7 @@ class TestRetiringASharedBrowser:
 
         assert owner.sent_only_the_idle_only_request()
         assert owner.liveness.retiring is True
-        assert owner.liveness.retire_reason == "retire"
+        assert owner.liveness.state.retirement == "retire"
         assert owner.turnover == ["asked"]
         # One reference, taken once, in the one place the logout takes it.
         assert taken == [1]
@@ -1830,9 +1815,7 @@ class TestRetiringASharedBrowser:
 
         self._seed_session()
         owner = self._owner()
-        if busy_with == "running":
-            owner.liveness.watch("v1." + "a" * 32, MagicMock())
-        owner.liveness.call_started()
+        owner.admit_a_call(running=busy_with == "running")
         self._answers("y", "y")
 
         assert self._logout() == 1
@@ -1852,7 +1835,7 @@ class TestRetiringASharedBrowser:
         import os
 
         owner = self._owner()
-        owner.liveness.call_started()
+        owner.admit_a_call(running=False)
         self._answers("y", "y")
 
         login_code, creation = self._login()
@@ -2040,7 +2023,7 @@ class TestRetiringASharedBrowser:
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             closed = probe.getsockname()[1]
-        from linkedin_mcp_server import daemon_descriptor
+        from linkedin_mcp_server.daemon import descriptor as daemon_descriptor
         from linkedin_mcp_server.session_state import auth_root_dir
 
         path = daemon_descriptor.descriptor_path(auth_root_dir(self.profile))
@@ -2140,6 +2123,169 @@ class TestRetiringASharedBrowser:
 
         assert not self._session_intact()
 
+    # -- the session the user confirmed ------------------------------------- #
+
+    def _sign_in_elsewhere(self) -> str:
+        """Leave what another client's login leaves; return its generation.
+
+        Written directly rather than through a rotation, which would need the
+        profile lease the handover test is holding on that client's behalf.
+        """
+        import shutil
+
+        from linkedin_mcp_server.session_state import (
+            portable_cookie_path,
+            write_source_state,
+        )
+
+        shutil.rmtree(self.profile)
+        (self.profile / "Default").mkdir(parents=True)
+        (self.profile / "Default" / "Cookies").write_text("theirs")
+        portable_cookie_path(self.profile).write_text('[{"name": "li_at"}]')
+        return write_source_state(self.profile).login_generation
+
+    def _signed_in_as(self, generation: str) -> bool:
+        from linkedin_mcp_server.session_state import (
+            load_source_state,
+            portable_cookie_path,
+        )
+
+        state = load_source_state(self.profile)
+        return (
+            state is not None
+            and state.login_generation == generation
+            and portable_cookie_path(self.profile).exists()
+            and (self.profile / "Default" / "Cookies").read_text() == "theirs"
+        )
+
+    def _after_the_first_prompt(self, timer: threading.Timer) -> threading.Timer:
+        """Answer yes to every prompt, starting *timer* at the first one.
+
+        Not before the logout runs: it reads the session before it asks, and a
+        change landing ahead of that read is the session the user confirms.
+        """
+        started: list[bool] = []
+
+        def ask(_prompt: str = "") -> str:
+            if not started:
+                started.append(True)
+                timer.start()
+            return "y"
+
+        self.monkeypatch.setattr("builtins.input", ask)
+        return timer
+
+    def test_a_session_signed_in_during_the_prompt_survives(self, capsys):
+        # Direct: nothing shared to retire, and the prompt can stay open for as
+        # long as the user leaves it.
+        self.config.server.daemon_enabled = False
+        self._seed_session()
+        generation: list[str] = []
+
+        def ask(_prompt: str = "") -> str:
+            generation.append(self._sign_in_elsewhere())
+            return "y"
+
+        self.monkeypatch.setattr("builtins.input", ask)
+
+        assert self._logout() == 1
+
+        assert self._signed_in_as(generation[0])
+        out = capsys.readouterr().out
+        assert "changed after you confirmed" in out
+        assert "cleared successfully" not in out
+
+    def test_a_session_it_cannot_read_before_asking_is_left_alone(self, capsys):
+        # State from before login generations, so the cookie file's own stat is
+        # what identifies it, and that stat fails.
+        from pathlib import Path
+
+        from linkedin_mcp_server.session_state import (
+            portable_cookie_path,
+            source_state_path,
+        )
+
+        self.config.server.daemon_enabled = False
+        self._seed_session()
+        source_state_path(self.profile).unlink(missing_ok=True)
+        cookies = portable_cookie_path(self.profile)
+        cookies.write_text("[]")
+        real_stat = Path.stat
+
+        def refuse(path: Path, *args, **kwargs):
+            if path.name == cookies.name:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_stat(path, *args, **kwargs)
+
+        self.monkeypatch.setattr(Path, "stat", refuse)
+        self.monkeypatch.setattr(
+            "builtins.input", lambda _prompt="": pytest.fail("asked anyway")
+        )
+
+        assert self._logout() == 1
+
+        self.monkeypatch.setattr(Path, "stat", real_stat)
+        assert cookies.exists()
+        assert (self.profile / "Default" / "Cookies").exists()
+        out = capsys.readouterr().out
+        assert "could not be read" in out
+        assert "Nothing was deleted" in out
+
+    def test_a_session_signed_in_during_the_handover_survives(self, capsys):
+        # The retiring browser lets go, and another client gets in first.
+        import threading
+
+        self._seed_session()
+        owner = self._owner()
+        release = self._hold_the_profile()
+        generation: list[str] = []
+
+        def sign_in_then_let_go() -> None:
+            generation.append(self._sign_in_elsewhere())
+            release()
+
+        timer = self._after_the_first_prompt(threading.Timer(0.3, sign_in_then_let_go))
+        try:
+            assert self._logout() == 1
+        finally:
+            timer.join()
+            release()
+
+        assert owner.liveness.retiring is True
+        assert self._signed_in_as(generation[0])
+        assert "changed after you confirmed" in capsys.readouterr().out
+
+    def test_cookies_the_retiring_browser_exports_are_still_cleared(self):
+        # Closing on the source profile rewrites cookies.json for the same
+        # session. That is the handover itself, not another client.
+        import threading
+
+        from linkedin_mcp_server.common_utils import secure_write_text
+        from linkedin_mcp_server.session_state import (
+            portable_cookie_path,
+            write_source_state,
+        )
+
+        self._seed_session()
+        write_source_state(self.profile)
+        portable_cookie_path(self.profile).write_text("[]")
+        self._owner()
+        release = self._hold_the_profile()
+
+        def export_then_let_go() -> None:
+            secure_write_text(portable_cookie_path(self.profile), '[{"name": "li_at"}]')
+            release()
+
+        timer = self._after_the_first_prompt(threading.Timer(0.3, export_then_let_go))
+        try:
+            assert self._logout() == 0
+        finally:
+            timer.join()
+            release()
+
+        assert not self._session_intact()
+        assert not portable_cookie_path(self.profile).exists()
+
     @pytest.mark.parametrize("command", ["logout", "login", "import"])
     def test_an_interrupt_while_waiting_says_it_may_be_retiring(self, command, capsys):
         self._seed_session()
@@ -2222,7 +2368,7 @@ class TestRetiringASharedBrowser:
         self._seed_session()
         owner = self._owner()
         self.monkeypatch.setattr(
-            "linkedin_mcp_server.daemon.look_up_owner",
+            "linkedin_mcp_server.daemon.discovery.look_up_owner",
             MagicMock(side_effect=KeyboardInterrupt),
         )
         prompts = self._answers("y")
@@ -2253,11 +2399,18 @@ class TestRetiringASharedBrowser:
 
 
 class TestStatusUnderAHeldProfile:
-    """``--status`` while another process holds the profile lease."""
+    """``--status`` while another process holds the profile lease.
+
+    The contract: exit 1 without checking the session, say that another process
+    holds the profile and that the saved session was not changed, and name a
+    shared browser only when a trusted record of one exists for this profile.
+    Naming it reads files and contacts nothing, and a process that would not
+    share a browser does not read them at all.
+    """
 
     @pytest.fixture(autouse=True)
-    def _machine(self, monkeypatch, tmp_path, isolate_profile_dir, host_runtime):
-        from linkedin_mcp_server import daemon_descriptor
+    def _machine(self, monkeypatch, tmp_path, isolate_profile_dir):
+        from linkedin_mcp_server.daemon import descriptor as daemon_descriptor
         from linkedin_mcp_server.exceptions import BrowserBusyError
         from linkedin_mcp_server.session_state import (
             get_runtime_id,
@@ -2308,11 +2461,13 @@ class TestStatusUnderAHeldProfile:
             with pytest.raises(SystemExit) as exit_info:
                 cli_main.profile_info_and_exit()
         assert exit_info.value.code == 1
+        # Contention is not an internal error: no traceback, no "check logs".
         assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
         out = capsys.readouterr().out.lower()
         assert "another process holds the browser profile" in out
         assert "your saved session was not changed" in out
         assert "check logs" not in out
+        # The tool wording speaks to an MCP client, not to a terminal user.
         assert "call this exact tool again" not in out
         return out
 
@@ -2333,7 +2488,9 @@ class TestStatusUnderAHeldProfile:
         self.config.server.daemon_enabled = False
         _Owner(self.monkeypatch, self.home, self.profile)
         looked = MagicMock(side_effect=AssertionError("looked for an owner"))
-        self.monkeypatch.setattr("linkedin_mcp_server.daemon.look_up_owner", looked)
+        self.monkeypatch.setattr(
+            "linkedin_mcp_server.daemon.discovery.look_up_owner", looked
+        )
 
         out = self._status(capsys, caplog)
 
@@ -2342,7 +2499,7 @@ class TestStatusUnderAHeldProfile:
 
     def test_an_unreadable_record_names_nothing(self, capsys, caplog):
         self.monkeypatch.setattr(
-            "linkedin_mcp_server.daemon.look_up_owner",
+            "linkedin_mcp_server.daemon.discovery.look_up_owner",
             MagicMock(side_effect=OSError("state storage went away")),
         )
 

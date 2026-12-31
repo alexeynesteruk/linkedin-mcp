@@ -14,7 +14,7 @@ from __future__ import annotations
 import pytest
 from patchright.async_api import async_playwright
 
-from linkedin_mcp_server.scraping.comment_thread import CLICK_MORE_COMMENTS_JS
+from linkedin_mcp_server.linkedin.comment_thread import CLICK_MORE_COMMENTS_JS
 
 pytestmark = [
     pytest.mark.browser_dom,

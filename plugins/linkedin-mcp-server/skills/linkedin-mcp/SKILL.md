@@ -14,23 +14,27 @@ work, health checks, or background maintenance.
 - Start with the smallest read operation that can answer the request.
 - Treat profile, company, job, post, feed, and message results as live LinkedIn
   evidence. Distinguish retrieved facts from inference.
-- Keep searches and result pages modest. Do not bulk scrape or spam.
-- Never enable the plugin or its MCP server, edit Codex configuration, or start
-  a login flow merely because LinkedIn might be useful. If either component is
-  disabled, explain that state and stop.
-- Write actions change LinkedIn. Use them only when the user explicitly
-  authorizes the exact recipient and action, including the posting or thread when relevant. Confirm
-  the final message, connection note, or Easy Apply answers unless the user
-  has already supplied them. Writes include `connect_with_person`,
-  `withdraw_invitation`, `send_message`, `reply_to_conversation`,
-  `archive_conversation`, `save_job`, `unsave_job`, `archive_job`,
-  `dismiss_job`, and `submit_easy_apply`.
+- Keep searches and result pages modest. Do not collect data in bulk or spam.
+- Never enable the plugin or its MCP server, edit the host's plugin configuration,
+  or start a login flow merely because LinkedIn might be useful. If either
+  component is disabled, explain that state and stop.
+- `send_message` and `reply_to_conversation` are write actions. Use them only
+  when the user explicitly authorizes the exact recipient and action. Confirm
+  the final message unless the user has already supplied it.
+- `archive_conversation` is a write action too: it moves a thread out of the
+  user's inbox. Use it only when the user explicitly asks to archive that
+  thread.
+- `save_job` adds a job to the user's saved jobs. Use it only for jobs the user
+  asked to save.
+- `dismiss_job`, and `search_jobs` given `dismiss_ids`, hide a job from every
+  later search and cannot be undone. Use them only for jobs the user asked to
+  dismiss.
+- `submit_easy_apply` is a write action too, and it writes even when it does not
+  submit: LinkedIn saves the answers to the account and prefills them into the
+  next application. Use it only when the user authorizes the posting and the
+  answers. Only `confirm_submit` sends the application, and a sent one cannot be
+  taken back.
 - Do not retry a failed write action unless the result proves it was not sent.
-- `dismiss_job` cannot be undone. `submit_easy_apply` sends the application
-  only when `confirm_submit` is true. Treat `search_jobs` with `dismiss_ids`
-  as a write. Both Easy Apply tools can discard an existing draft. Confirm
-  that risk before opening the form. HTTP and attached Chrome sessions
-  cannot upload local files.
 
 ## Browser and authentication
 
@@ -51,24 +55,19 @@ instances, clear profiles, or replace the user's browser session.
 - Companies: `get_company_profile`, `get_company_posts`, `search_companies`,
   and `get_company_employees`.
 - Jobs: `search_jobs`, `get_saved_jobs`, `get_job_details`,
-  and `get_job_apply_url`. `get_saved_jobs` reads one
-  tracker tab (`stage`: saved, in_progress, applied, archived). `search_jobs`
-  continues with `start` from a previous `pagination.next_offset`.
-- Content: `get_feed`, `search_posts`, and `get_post_comments`.
-  Use `get_notifications` only on request. It may clear the unread badge.
+  `get_job_apply_url` and `get_easy_apply_form`. `get_easy_apply_form` opens
+  the Easy Apply form, so use it only when the user is preparing an
+  application. Read the form before answering it: `submit_easy_apply` keys its
+  answers by the exact labels that read returned.
+- Content: `get_feed` and `search_posts`.
 - Messages: `get_inbox`, `get_conversation`, and `search_conversations`.
-  An inbox or employee list that stopped early reports `section_errors`.
-- Writes, subject to the explicit authorization rules above:
-  `connect_with_person`, `withdraw_invitation`, `send_message`,
-  `reply_to_conversation`, `archive_conversation`, `save_job`, `unsave_job`,
-  `archive_job`, `dismiss_job`, `get_easy_apply_form`, and `submit_easy_apply`. To answer an existing
-  conversation, recruiter and InMail threads included, pass its `thread_id` to
-  `send_message` or call `reply_to_conversation`. Sending to a profile may
-  start a separate DM instead.
-- Session: `get_session_status` reports whether a session is stored and what
-  this process is doing, without opening the browser or naming paths.
-  `linkedin_health` is the path-bearing diagnostic. Use either only when the
-  user asks about the session.
+- Writes: `send_message`, `reply_to_conversation` (answer an existing thread,
+  InMail included), `archive_conversation`, `save_job`, `dismiss_job`,
+  `search_jobs` with `dismiss_ids`, `unsave_job`, `archive_job` and
+  `submit_easy_apply`, subject to the explicit authorization rules above;
+  `connect_with_person` needs only the user's request.
+- Session: `get_session_status` says whether a login is saved without opening
+  a browser or a login window; it does not prove LinkedIn still accepts it.
 - Cleanup: use `close_session` only when the user asks to end the managed
   browser session or when the current LinkedIn task is finished and no follow-up
   call is expected.

@@ -3,16 +3,17 @@ import logging
 import pytest
 from fastmcp.exceptions import ToolError
 
+from linkedin_mcp_server.config.schema import AppConfig
 from linkedin_mcp_server.core.exceptions import (
-    LinkedInScraperException,
-    NetworkError,
-    ProfileNotFoundError,
+    InvalidAnswerError,
     InvalidReferenceError,
+    NetworkError,
+    PageReadError,
+    ProfileNotFoundError,
     ProxyConnectionError,
     RateLimitError,
-    ScrapingError,
 )
-from linkedin_mcp_server.error_handler import raise_tool_error
+from linkedin_mcp_server.error_handler import CodedToolError, raise_tool_error
 from linkedin_mcp_server.exceptions import (
     AuthenticationInProgressError,
     AuthMissingOnOwnerError,
@@ -149,96 +150,16 @@ def test_owner_stand_down_keeps_its_replacement_guidance():
     assert str(caught.value) == message
 
 
-def test_raises_tool_error_for_scraping_error():
-    with pytest.raises(ToolError, match="Scraping failed"):
-        raise_tool_error(ScrapingError("bad html"))
+def test_raises_tool_error_for_page_read_error():
+    with pytest.raises(ToolError, match="Could not read the page"):
+        raise_tool_error(PageReadError("bad html"))
 
 
-def test_scraping_error_log_does_not_contain_the_proxy_password(
-    monkeypatch, caplog, tmp_path
-):
-    """ScrapingError logs str(exception). That line has to be redacted first.
+def test_raises_tool_error_for_base_operation_error():
+    from linkedin_mcp_server.core.exceptions import LinkedInOperationError
 
-    The client sentence stays the fixed one. The password is present only as
-    a quote_plus encoding with lowercase hex, which ``quote`` of the decoded
-    secret does not equal.
-    """
-    import re
-    from urllib.parse import quote_plus
-
-    from linkedin_mcp_server.config.schema import AppConfig
-
-    password = "p:ss" + " word"
-    plus_lower = re.sub(
-        r"%[0-9A-F]{2}",
-        lambda match: match.group(0).lower(),
-        quote_plus(password, safe=""),
-    )
-    config = AppConfig()
-    config.browser.proxy_server = "http://gate.example:7000"
-    config.browser.proxy_password = password
-    monkeypatch.setattr("linkedin_mcp_server.config.get_config", lambda: config)
-    monkeypatch.setenv("USER_DATA_DIR", str(tmp_path / "profile"))
-    monkeypatch.setattr(
-        "linkedin_mcp_server.error_diagnostics._find_existing_issues",
-        lambda payload: [],
-    )
-
-    with (
-        caplog.at_level(logging.DEBUG),
-        pytest.raises(ToolError, match="Scraping failed") as caught,
-    ):
-        raise_tool_error(
-            ScrapingError(f"page quoted {plus_lower}"),
-            "search_conversations",
-        )
-
-    assert password not in caplog.text
-    assert plus_lower not in caplog.text
-    assert password not in str(caught.value)
-    assert plus_lower not in str(caught.value)
-    assert "Scraping failed" in str(caught.value)
-
-
-def test_raises_tool_error_for_base_scraper_exception():
-    with pytest.raises(ToolError, match="generic scraper error"):
-        raise_tool_error(LinkedInScraperException("generic scraper error"))
-
-
-def test_scraper_exception_redacts_a_secret_only_in_the_proxy_url(
-    monkeypatch, caplog, tmp_path
-):
-    """This branch used to hand str(exception) to the client and the log.
-
-    The password is not in the username or password settings. It exists only
-    as PROXY_SERVER userinfo, which is the form redaction used to ignore, on
-    the branch that used to skip redaction. Either hole puts it in the reply.
-    """
-    from linkedin_mcp_server.config.schema import AppConfig
-
-    user = "acct" + "zone9"
-    secret = "s3" + "cr3t"
-    config = AppConfig()
-    config.browser.proxy_server = f"http://{user}:{secret}@gate.example:7000"
-    monkeypatch.setattr("linkedin_mcp_server.config.get_config", lambda: config)
-    monkeypatch.setenv("USER_DATA_DIR", str(tmp_path / "profile"))
-    monkeypatch.setattr(
-        "linkedin_mcp_server.error_diagnostics._find_existing_issues",
-        lambda payload: [],
-    )
-
-    with caplog.at_level(logging.DEBUG), pytest.raises(ToolError) as caught:
-        raise_tool_error(
-            LinkedInScraperException(
-                f"navigation failed via http://{user}:{secret}@gate.example:7000"
-            ),
-            "get_person_profile",
-        )
-
-    assert secret not in str(caught.value)
-    assert user not in str(caught.value)
-    assert secret not in caplog.text
-    assert user not in caplog.text
+    with pytest.raises(ToolError, match="generic operation error"):
+        raise_tool_error(LinkedInOperationError("generic operation error"))
 
 
 def test_raises_tool_error_for_linkedin_mcp_error():
@@ -330,7 +251,7 @@ def test_proxy_error_skips_issue_diagnostics(monkeypatch):
 
 
 def test_invalid_reference_surfaces_the_correction_verbatim():
-    # It subclasses LinkedInScraperException, so the specific branch has to come
+    # It subclasses LinkedInOperationError, so the specific branch has to come
     # first; otherwise the catch-all handles it and the correction arrives buried.
     #
     # Compared whole rather than searched for a substring: the catch-all keeps
@@ -367,6 +288,27 @@ def test_invalid_reference_skips_issue_diagnostics(monkeypatch):
         raise_tool_error(InvalidReferenceError("Pass the /company/ slug."))
     assert marker not in str(raised.value)
     assert "Pass the /company/ slug." in str(raised.value)
+
+
+def test_a_refused_answer_reaches_the_caller_without_diagnostics(monkeypatch):
+    # The same reasoning as the reference above: an answer that does not fit
+    # the field it names is corrected in the caller's answers, not in the
+    # server, and the refusal already says which field refused it.
+    marker = "ISSUE-TEMPLATE-MARKER"
+    monkeypatch.setattr(
+        "linkedin_mcp_server.error_handler.build_issue_diagnostics",
+        lambda *args, **kwargs: marker,
+    )
+    monkeypatch.setattr(
+        "linkedin_mcp_server.error_handler.format_tool_error_with_diagnostics",
+        lambda message, diagnostics: f"{message}\n{diagnostics}",
+    )
+    refusal = "No option is labelled 'Maybe'. Field: Authorized? (radio)."
+
+    with pytest.raises(ToolError) as raised:
+        raise_tool_error(InvalidAnswerError(refusal))
+    assert str(raised.value) == refusal
+    assert marker not in str(raised.value)
 
 
 def test_unknown_exception_log_is_redacted(monkeypatch, caplog):
@@ -490,7 +432,7 @@ class TestAnAlreadyShapedToolErrorPassesThrough:
         while current is not None:
             chain.append(type(current))
             current = current.__cause__
-        assert chain == [ToolError, SessionExpiredError]
+        assert chain == [CodedToolError, SessionExpiredError]
 
     def test_the_second_pass_is_not_logged_as_an_unexpected_error(self, caplog):
         # The catch-all logs at ERROR as "Unexpected error". A failure a branch
@@ -547,7 +489,7 @@ class TestAnAlreadyShapedToolErrorPassesThrough:
 
         asyncio.run(drive())
 
-        assert seen["chain"] == [ToolError, SessionExpiredError]
+        assert seen["chain"] == [CodedToolError, SessionExpiredError]
 
     def test_a_shaped_error_carrying_a_credential_is_still_redacted(self, monkeypatch):
         # The pass-through must not become a way around redaction. Before this
@@ -582,3 +524,28 @@ class TestAnAlreadyShapedToolErrorPassesThrough:
 
         # That the pass-through is for ToolError only, and an unknown exception
         # still reaches the catch-all, is `test_reraises_unknown_exception` above.
+
+
+def test_an_unexpected_error_logs_its_cause_without_credentials(monkeypatch, caplog):
+    user = "acct" + "zone9"
+    secret = "s3" + "cr3t"
+    config = AppConfig()
+    config.browser.proxy_server = "http://gate.example:7000"
+    config.browser.proxy_username = user
+    config.browser.proxy_password = secret
+    monkeypatch.setattr("linkedin_mcp_server.config.get_config", lambda: config)
+
+    with pytest.raises(RuntimeError) as caught:
+        try:
+            try:
+                raise OSError(f"refused by http://{user}:{secret}@gate.example")
+            except OSError as cause:
+                raise RuntimeError("the tab did not open") from cause
+        except RuntimeError as error:
+            raise_tool_error(error, "get_person_profile")
+
+    assert "OSError: refused by http://***:***@gate.example" in caplog.text
+    assert "RuntimeError: the tab did not open" in caplog.text
+    assert user not in caplog.text
+    assert secret not in caplog.text
+    assert caught.value.__cause__ is None

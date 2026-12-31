@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import os
-from pathlib import Path
 import re
 import secrets
 import shutil
@@ -12,6 +10,8 @@ import socket
 import subprocess
 import tempfile
 import time
+from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import quote
 
 from linkedin_mcp_server.config.schema import DEFAULT_USER_DATA_DIR
@@ -171,9 +171,13 @@ def _require_a_writable_auth_root(auth_root: Path, *, profile: Path) -> None:
 
 
 def viewer_url(token: str) -> str:
-    """Build the token-private noVNC URL understood by Debian vnc_lite.html."""
-    path = quote(f"websockify?token={token}", safe="")
-    return f"http://127.0.0.1:{VIEWER_PORT}/vnc_lite.html#?path={path}&scale=true"
+    """Build the address of the image's ``login.html`` viewer page.
+
+    The token sits in the fragment, which the browser never sends, so only the
+    WebSocket the page opens carries it. The page is
+    ``scripts/login-viewer.html``.
+    """
+    return f"http://127.0.0.1:{VIEWER_PORT}/login.html#token={quote(token, safe='')}"
 
 
 class LoginViewer:
@@ -250,7 +254,7 @@ class LoginViewer:
         except BaseException:
             try:
                 self.stop_remote_control()
-            except Exception:
+            except Exception:  # noqa: BLE001
                 # Preserve the launch/readiness error, whose component log is the
                 # useful diagnosis. Final cleanup gets another attempt.
                 pass
@@ -263,7 +267,7 @@ class LoginViewer:
         for name in ("websockify", "x11vnc"):
             try:
                 self._stop(name)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 failure = failure or exc
         if failure is not None:
             raise failure
@@ -273,11 +277,11 @@ class LoginViewer:
         failure: Exception | None = None
         try:
             self.stop_remote_control()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             failure = exc
         try:
             self._stop("openbox")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             failure = failure or exc
         finally:
             if self._token_file is not None:

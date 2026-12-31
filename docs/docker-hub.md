@@ -1,55 +1,50 @@
 # MCP Server for LinkedIn
 
+These published image instructions cover the upstream server. For the fork, follow [shared Chrome](shared-chrome.md) and [account safety](account-safety.md). The fork starts paused and rejects browser proxy settings.
+
 A Model Context Protocol (MCP) server that connects AI assistants to LinkedIn. Access profiles, companies, and job postings through a Docker container.
 
-> **Disclaimer:** This is an independent, community project. It is not affiliated with, authorized by, endorsed by, or sponsored by LinkedIn Corporation or Microsoft. "LinkedIn" is a registered trademark of LinkedIn Corporation and is used here only descriptively to identify the third-party service this software interoperates with.
+> Independent open-source project. Not affiliated with LinkedIn or Microsoft. LinkedIn is a trademark of LinkedIn Corporation.
 
 ## Features
 
-This fork starts paused. Follow the [account safety guide](account-safety.md) to configure the shared MySQL.Free counter and verify its TLS connection before enabling browser access. Preserve holds across image replacements.
-
-- **Profile Access** — Only the main page of an explicitly requested member.
-- **Own Profile**: Fetch your profile and report unresolved profile names in section errors for detail pages
-- **Profile Connections**: Send or accept connection requests. Omit the note or pass `""` to proceed without one. Whitespace-only notes and disallowed control characters are refused
-- **Sidebar Profiles** — Disabled.
-- **Messaging**: List the inbox, read a conversation by username or thread ID, search messages by a nonblank keyword, archive a conversation by thread ID, and send a message with explicit confirmation, either as a reply inside an existing thread (by `thread_id` or `reply_to_conversation`) or to a profile (profile-based send may open a separate DM rather than reply in an existing thread). An inbox list that stopped before `limit` is reported in `section_errors.inbox`
+- **Profile Access**: Get detailed LinkedIn profile information including experience, education, skills, projects, certifications, volunteering, and more
+- **Own Profile**: Fetch the authenticated user's own profile to give agents self-context
+- **Profile Connections**: Send connection requests or accept incoming ones, with optional notes
+- **Sidebar Profiles**: Extract profile URLs from the sidebar recommendation sections on a profile page ("More profiles for you", "Explore premium profiles", "People you may know")
+- **Messaging**: List the inbox, read a conversation by username or thread ID, search messages by keyword, archive a conversation by thread ID, and compose/send a new message or reply inside an existing thread by thread ID, InMail included, both with explicit confirmation (profile-based send may open a separate DM, so replies go through the thread)
 - **Company Profiles**: Extract comprehensive company data, including the LinkedIn company URN id (used by LinkedIn's people-search `currentCompany` URL facet)
-- **Company Employees** — Disabled.
+- **Company Employees**: List employees at a company with optional keyword filtering
 - **Company Search**: Search for companies by keyword
-- **Job Details**: Read a posting by ID, posting URL, or a search or collection link with one selected job
-- **Job Apply URL**: Read how a posting takes applications and the employer link for an external posting
+- **Job Details**: Retrieve job posting information
 - **Easy Apply Forms**: Read the questions of a job's Easy Apply form, with each field's type, options and prefilled value, without typing or submitting
-- **Easy Apply Submission**: Answer an Easy Apply form by the labels the reader returned, and send it only with explicit confirmation. Both Easy Apply tools discard drafts when closing the form. Avoid jobs with drafts you want to keep. LinkedIn may retain answers even during previews. For file fields over HTTP or attached Chrome, choose a résumé already on LinkedIn
-- **Job Search**: Search for jobs by keyword and place name or numeric LinkedIn geo ID. `start` continues from a previous offset, and `dismiss_ids` dismisses listed jobs
-- **Saved Jobs**: List jobs on one job-tracker tab (`stage`: saved, in_progress, applied, archived)
+- **Easy Apply Submission**: Answer an Easy Apply form by the labels the reader returned, and send it only with explicit confirmation; every run saves the answers to your account
+- **Job Search**: Search for jobs with keywords and location filters
+- **Saved Jobs**: List job postings saved by the authenticated user
 - **Save Jobs**: Save a job posting to the authenticated user's saved jobs
-- **Unsave Jobs**: Remove a job from the saved jobs through the job tracker
+- **Unsave Jobs**: Remove a job from the saved jobs through the job tracker, closed postings included
 - **Archive Jobs**: Move a job to the job tracker's archived tab
 - **Dismiss Jobs**: Dismiss a job from job search so later searches no longer show it
-- **People Search** — Requires targeted mode and returns at most three profile paths from one page.
-- **Company Posts**: Get recent posts from a company's LinkedIn feed. `max_scrolls` bounds how far the posts list is scrolled
-- **Notifications**: Read recent notifications and links with up to 12 scrolls (default 4). Opening the list may clear the unread badge
-- **Home Feed**: Get recent posts from the authenticated user's LinkedIn home feed. `max_scrolls` bounds how far the feed is scrolled
-- **Post Search**: Search posts/content globally by keyword (the "Posts" tab) with optional recency, content-type, and sort filters
+- **People Search**: Search for people by keywords, location, connection degree, current company, and mutual connections
+- **Person Posts**: Get recent activity/posts from a person's profile
+- **Company Posts**: Get recent posts from a company's LinkedIn feed
+- **Home Feed**: Get recent posts from the authenticated user's LinkedIn home feed
+- **Post Search**: Search posts/content globally by keyword (the "Posts" tab) with optional recency and content-type filters, such as uploaded documents
 - **Compact References**: Return typed per-section links alongside readable text without shipping full-page markdown
-- **Session Status**: Report whether a session is stored and what this process is doing, without opening the browser or naming paths
+- **Session Status**: Diagnose saved-session files and the serving process's browser state without opening a browser or contacting LinkedIn
 
 ## Quick Start
 
-The commands below use the upstream Docker Hub image. To use this fork's
-account controls, build from this checkout and follow the [shared Chrome
-guide](shared-chrome.md) for the CDP image. It uses the server's existing
-session and requires a bearer token and the shared MySQL ledger.
+The image ships full Chromium. Create the session directory first: `mkdir -p ~/.linkedin-mcp` (on Windows, `%USERPROFILE%\.linkedin-mcp`).
 
-The image ships full Chromium. Log in once through a browser the container shows you in your own browser tab.
+**Sign in from the chat.** In Claude Desktop and other clients that show MCP Apps, the LinkedIn sign-in opens inside the chat when a tool needs it. Ctrl+V (Cmd+V on a Mac) pastes.
+
+**Or use the login viewer**, which shows the login browser in your own browser tab.
 
 macOS / Linux:
 
 ```bash
-# Create the directory first so the container can save your session into it
-mkdir -p ~/.linkedin-mcp
 docker run -it --rm \
-  --hostname linkedin-mcp \
   -v ~/.linkedin-mcp:/home/pwuser/.linkedin-mcp \
   -p 127.0.0.1:6080:6080 \
   stickerdaniel/linkedin-mcp-server:latest \
@@ -62,18 +57,15 @@ PowerShell (Windows):
 $sessionDir = Join-Path $env:USERPROFILE ".linkedin-mcp"
 New-Item -ItemType Directory -Force -Path $sessionDir | Out-Null
 docker run -it --rm `
-  --hostname linkedin-mcp `
   -v "${sessionDir}:/home/pwuser/.linkedin-mcp" `
   -p 127.0.0.1:6080:6080 `
   stickerdaniel/linkedin-mcp-server:latest `
   --login --login-viewer
 ```
 
-Open the full URL the command prints (it carries the access token) and sign in. The viewer closes itself afterwards; let the command exit on its own so the session is stored completely. It gives up after 30 minutes.
+Open the full URL the command prints (it carries the access token) and sign in. Ctrl+V (Cmd+V on a Mac) pastes plain ASCII text, such as a password from your password manager, into the login browser. The viewer closes itself afterwards; let the command exit on its own so the session is stored completely. It gives up after 30 minutes.
 
 Keep the same host directory mounted at `/home/pwuser/.linkedin-mcp` on every later `docker run`. A session created on the host with `uvx mcp-server-linkedin@latest --login` works too, and the container then rebuilds its own profile from those cookies on each start.
-
-Keep `--hostname linkedin-mcp` on every run as well. Chromium's profile lock records the container's host name, Docker gives each new container a new one, and a lock left by a killed container then blocks every later start until it is deleted by hand.
 
 If an older rootful Docker run left that host directory owned by root, repair it with `sudo chown -R "$(id -u):$(id -g)" ~/.linkedin-mcp`.
 
@@ -88,7 +80,6 @@ If an older rootful Docker run left that host directory owned by root, repair it
       "command": "docker",
       "args": [
         "run", "--rm", "-i",
-        "--hostname", "linkedin-mcp",
         "-v", "/absolute/path/to/.linkedin-mcp:/home/pwuser/.linkedin-mcp",
         "stickerdaniel/linkedin-mcp-server:latest"
       ]
@@ -110,7 +101,6 @@ escape. Replace `Alice` with your username.
       "command": "docker",
       "args": [
         "run", "--rm", "-i",
-        "--hostname", "linkedin-mcp",
         "-v", "C:/Users/Alice/.linkedin-mcp:/home/pwuser/.linkedin-mcp",
         "stickerdaniel/linkedin-mcp-server:latest"
       ]
@@ -125,13 +115,29 @@ Use `$env:USERPROFILE\.linkedin-mcp` when constructing the host path outside JSO
 >
 > **Note:** `stdio` is the default transport. Add `--transport streamable-http` only when you specifically want HTTP mode.
 >
-> **Note:** For bearer authentication set `LINKEDIN_HTTP_TOKEN` in the container
-> and send `Authorization: Bearer <token>`. Blank tokens prevent startup. Direct
-> HTTP allows unauthenticated access by default. The CDP image requires a token.
-> For a bridged container, publish to loopback with `-p 127.0.0.1:8080:8080`
-> and listen on `--host 0.0.0.0` inside the container. With host networking,
-> bind the server directly to `127.0.0.1` and omit `-p`.
-> Only expose it more widely behind something that authenticates.
+> **Note:** HTTP mode in Docker requires a bearer token, because
+> `--host 0.0.0.0` is beyond loopback inside the container. Generate one, pass
+> it through, and publish to loopback:
+>
+> ```bash
+> export LINKEDIN_MCP_HTTP_TOKEN="$(openssl rand -hex 32)"
+> docker run -it --rm \
+>   -v ~/.linkedin-mcp:/home/pwuser/.linkedin-mcp \
+>   -e LINKEDIN_MCP_HTTP_TOKEN \
+>   -p 127.0.0.1:8080:8080 \
+>   stickerdaniel/linkedin-mcp-server:latest \
+>   --transport streamable-http --host 0.0.0.0 --port 8080 --path /mcp
+> ```
+>
+> The client sends `Authorization: Bearer <token>` on every request, for
+> example `"headers": { "Authorization": "Bearer <token>" }` next to
+> `"url": "http://127.0.0.1:8080/mcp"`; a request without it gets `401`. The
+> wildcard host is required for the server to be reachable inside the
+> container at all; the `127.0.0.1:` prefix on `-p` keeps it off your network.
+> Plain HTTP sends the token unencrypted, so reach it from another machine
+> through an SSH tunnel or an HTTPS reverse proxy.
+> `LINKEDIN_MCP_ALLOW_UNAUTHENTICATED_HTTP=true` starts without a token, which
+> is unsafe: anyone who can reach the port can use your LinkedIn session.
 >
 > **Note:** Only one process uses the browser at a time; others wait briefly
 > and take over when it finishes a call. That coordination does not reach
@@ -139,23 +145,16 @@ Use `$env:USERPROFILE\.linkedin-mcp` when constructing the host path outside JSO
 > directory, so do not run `--login` or `--logout` on the host while a
 > container is running.
 
-The fork's `Dockerfile.cdp` image needs an existing Chrome instance reachable
-on loopback from the container. Keep the debugging port private. The image
-uses the signed-in browser profile and opens its own tab. A successful
-`linkedin_health` call checks configuration only. See the
-[shared Chrome verification guide](https://github.com/alexeynesteruk/linkedin-mcp/blob/main/docs/shared-chrome.md)
-before troubleshooting a login.
-
 ## Environment Variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `USER_DATA_DIR` | `~/.linkedin-mcp/profile` | Browser profile directory. Use a dedicated parent. Empty or recognized session roots are claimed automatically. Review any other parent before using `--claim-profile-root`. |
+| `USER_DATA_DIR` | `~/.linkedin-mcp/profile` | Browser profile directory. The container default always works; any other path needs one run with `--claim-profile-root` first. |
 | `LOG_LEVEL` | `WARNING` | Logging level: DEBUG, INFO, WARNING, ERROR |
 | `TIMEOUT` | `5000` | Browser timeout in milliseconds |
-| `TOOL_TIMEOUT` | `180` | Timeout for a whole tool call, in seconds. Raise it for heavy scrapes, slow networks, or a cold-start browser. |
+| `TOOL_TIMEOUT` | `180` | Timeout for a whole tool call, in seconds. Raise it for calls that read many pages, slow networks, or a cold-start browser. |
 | `LOGIN_TIMEOUT` | `1800` | How long the login browser waits for you to finish signing in, in seconds (`0` = no limit). The Docker viewer ends the login after 30 minutes either way. |
-| `LOGIN_INLINE_WAIT` | `25` | How long a tool call waits for a login to finish, in seconds (max 45). Not used in Docker, where `--login --login-viewer` is the login path. |
+| `LOGIN_INLINE_WAIT` | `25` | How long a tool call waits for a login to finish, in seconds (max 45). Not used in Docker, where `open_login` or `--login --login-viewer` signs in. |
 | `BROWSER_WAIT` | `25` | How long to wait for another server process to hand over the shared browser, in seconds (max 45; `0` = report busy at once). |
 | `BROWSER_MIN_HOLD` | `20` | Shortest time a process keeps the shared browser before handing it over, in seconds. Clamped to 3 seconds below `BROWSER_WAIT`, so raise that one along with it. Higher means fewer browser restarts but longer waits for other clients. |
 | `BROWSER_IDLE_TIMEOUT` | `600` | Close an idle browser and release the profile after this many seconds without a tool call (`0` = keep it open). |
@@ -164,6 +163,8 @@ before troubleshooting a login.
 | `HOST` | `127.0.0.1` | HTTP server host (for streamable-http transport) |
 | `PORT` | `8000` | HTTP server port (for streamable-http transport) |
 | `HTTP_PATH` | `/mcp` | HTTP server path (for streamable-http transport) |
+| `LINKEDIN_MCP_HTTP_TOKEN` | - | Bearer token HTTP clients must send as `Authorization: Bearer <token>`, at least 32 characters. Required for HTTP mode in Docker. Use this variable in Docker rather than `--http-token-file`: a read-only secrets mount often reports mode `0444`, which the file check refuses. |
+| `LINKEDIN_MCP_ALLOW_UNAUTHENTICATED_HTTP` | `false` | Unsafe: serve HTTP beyond loopback without a token. Only for a port that something else restricts. |
 | `SLOW_MO` | `0` | Delay between browser actions in ms (debugging) |
 | `HEADLESS` | `false` | Docker runs full headed Chromium on a virtual display. Set `true` only for Chromium's real headless mode, which identifies itself as `HeadlessChrome`. |
 | `DAEMON_ENABLED` | `false` | The experimental shared-browser daemon is ignored in Docker. |
@@ -181,7 +182,6 @@ before troubleshooting a login.
       "command": "docker",
       "args": [
         "run", "-i", "--rm",
-        "--hostname", "linkedin-mcp",
         "-v", "/absolute/path/to/.linkedin-mcp:/home/pwuser/.linkedin-mcp",
         "-e", "TIMEOUT=10000",
         "-e", "TOOL_TIMEOUT=300",
@@ -201,7 +201,6 @@ before troubleshooting a login.
       "command": "docker",
       "args": [
         "run", "-i", "--rm",
-        "--hostname", "linkedin-mcp",
         "-v", "C:/Users/Alice/.linkedin-mcp:/home/pwuser/.linkedin-mcp",
         "-e", "TIMEOUT=10000",
         "-e", "TOOL_TIMEOUT=300",

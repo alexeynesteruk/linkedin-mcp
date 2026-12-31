@@ -43,6 +43,7 @@ class TestDetectRateLimit:
         "url",
         [
             "https://www.linkedin.com/flagship-web/login/login-restriction/",
+            # Also a `/login` route, so only the order keeps it a restriction.
             "https://www.linkedin.com/login/login-restriction/",
         ],
     )
@@ -52,13 +53,8 @@ class TestDetectRateLimit:
             await detect_rate_limit(mock_page)
 
     async def test_challenge_word_in_slug_passes(self, mock_page):
-        """A profile slug is not a challenge, and must not retire the session."""
+        """A false match here would retire a working session."""
         mock_page.url = "https://www.linkedin.com/in/authwall-checkpoint/"
-        await detect_rate_limit(mock_page)
-
-    async def test_offsite_authwall_word_passes(self, mock_page):
-        """The word in another host is not LinkedIn's challenge page."""
-        mock_page.url = "https://evil.example/authwall"
         await detect_rate_limit(mock_page)
 
     async def test_normal_page_with_main_skips_body_heuristic(self, mock_page):
@@ -166,9 +162,6 @@ class TestScrollDeadline:
     async def test_a_sliver_of_budget_is_still_a_timeout(self):
         """`int(0.0004 * 1000)` is zero, which the guard above does not catch."""
         page = self._page()
-        holder = MagicMock()
-        holder.dispose = AsyncMock()
-        page.evaluate_handle = AsyncMock(return_value=holder)
 
         await scroll_job_sidebar(page, deadline=0.0004)
 

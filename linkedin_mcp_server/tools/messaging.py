@@ -12,19 +12,18 @@ from pydantic import Field
 
 from linkedin_mcp_server.config.schema import DEFAULT_TOOL_TIMEOUT_SECONDS
 from linkedin_mcp_server.core.exceptions import (
-    AuthenticationError,
     InvalidReferenceError,
 )
-from linkedin_mcp_server.dependencies import get_ready_extractor, handle_auth_error
+from linkedin_mcp_server.dependencies import get_ready_extractor, tool_errors
 from linkedin_mcp_server.error_handler import raise_tool_error
-from linkedin_mcp_server.scraping.contracts import (
+from linkedin_mcp_server.linkedin.contracts import (
     SEND_INTERRUPTED_WARNING,
     THREAD_REPLY_PROFILE_URN_REFUSAL,
     before_the_reply_deadline,
     refuse_an_invalid_message,
-    refuse_an_invalid_thread_message,
+    refuse_an_invalid_reply,
 )
-from linkedin_mcp_server.scraping.identifiers import (
+from linkedin_mcp_server.linkedin.identifiers import (
     normalize_person_identifier,
     normalize_profile_urn,
     normalize_reply_thread_id,
@@ -42,9 +41,10 @@ def register_messaging_tools(
     @mcp.tool(
         timeout=tool_timeout,
         title="Get Inbox",
-        annotations={"readOnlyHint": True, "openWorldHint": True},
+        annotations={"openWorldHint": True},
         tags={"messaging", "scraping"},
     )
+    @tool_errors
     async def get_inbox(
         ctx: Context,
         limit: Annotated[int, Field(ge=1, le=50)] = 20,
@@ -54,6 +54,7 @@ def register_messaging_tools(
     ) -> dict[str, Any]:
         """
         List recent conversations from the LinkedIn messaging inbox.
+        Opening rows to collect thread links may mark messages as read.
 
         The returned inbox text and result URL come from the ordinary messaging
         inbox. Click-derived conversation references are collected separately
@@ -84,34 +85,21 @@ def register_messaging_tools(
             strings without a zone; time_zone ({id?, utc_offset}) names the
             zone they are in, with utc_offset taken at the time of the read.
         """
-        try:
-            extractor = await get_ready_extractor(ctx, tool_name="get_inbox")
-            logger.info(
-                "Fetching inbox (limit=%d, inbox_filter=%s)", limit, inbox_filter
-            )
+        extractor = await get_ready_extractor(ctx, tool_name="get_inbox")
+        logger.info("Fetching inbox (limit=%d, inbox_filter=%s)", limit, inbox_filter)
 
-            await ctx.report_progress(
-                progress=0, total=100, message="Loading messaging inbox"
-            )
+        await ctx.report_progress(
+            progress=0, total=100, message="Loading messaging inbox"
+        )
 
-            if inbox_filter == "none":
-                result = await extractor.get_inbox(limit=limit)
-            else:
-                result = await extractor.get_inbox(
-                    limit=limit, inbox_filter=inbox_filter
-                )
+        if inbox_filter == "none":
+            result = await extractor.get_inbox(limit=limit)
+        else:
+            result = await extractor.get_inbox(limit=limit, inbox_filter=inbox_filter)
 
-            await ctx.report_progress(progress=100, total=100, message="Complete")
+        await ctx.report_progress(progress=100, total=100, message="Complete")
 
-            return result
-
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "get_inbox")
-        except Exception as e:
-            raise_tool_error(e, "get_inbox")  # NoReturn
+        return result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -123,6 +111,7 @@ def register_messaging_tools(
         annotations={"openWorldHint": True},
         tags={"messaging", "scraping"},
     )
+    @tool_errors
     async def get_conversation(
         ctx: Context,
         linkedin_username: str | None = None,
@@ -172,35 +161,24 @@ def register_messaging_tools(
                 ),
                 "get_conversation",
             )
-        try:
-            if thread_id:
-                thread_id = normalize_thread_id(thread_id)
-            else:
-                linkedin_username = normalize_person_identifier(linkedin_username or "")
-            extractor = await get_ready_extractor(ctx, tool_name="get_conversation")
-            logger.info("Reading conversation")
+        if thread_id:
+            thread_id = normalize_thread_id(thread_id)
+        else:
+            linkedin_username = normalize_person_identifier(linkedin_username or "")
+        extractor = await get_ready_extractor(ctx, tool_name="get_conversation")
+        logger.info("Reading conversation")
 
-            await ctx.report_progress(
-                progress=0, total=100, message="Loading conversation"
-            )
+        await ctx.report_progress(progress=0, total=100, message="Loading conversation")
 
-            result = await extractor.get_conversation(
-                linkedin_username=linkedin_username,
-                thread_id=thread_id,
-                index=index,
-            )
+        result = await extractor.get_conversation(
+            linkedin_username=linkedin_username,
+            thread_id=thread_id,
+            index=index,
+        )
 
-            await ctx.report_progress(progress=100, total=100, message="Complete")
+        await ctx.report_progress(progress=100, total=100, message="Complete")
 
-            return result
-
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "get_conversation")
-        except Exception as e:
-            raise_tool_error(e, "get_conversation")  # NoReturn
+        return result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -211,6 +189,7 @@ def register_messaging_tools(
         annotations={"openWorldHint": True},
         tags={"messaging", "search"},
     )
+    @tool_errors
     async def search_conversations(
         keywords: str,
         ctx: Context,
@@ -248,29 +227,18 @@ def register_messaging_tools(
             time_zone ({id?, utc_offset}) names the zone they are in, with
             utc_offset taken at the time of the read.
         """
-        try:
-            if not keywords.strip():
-                raise InvalidReferenceError("keywords must not be blank")
-            extractor = await get_ready_extractor(ctx, tool_name="search_conversations")
-            logger.info("Searching conversations (limit=%d)", limit)
+        if not keywords.strip():
+            raise InvalidReferenceError("keywords must not be blank")
+        extractor = await get_ready_extractor(ctx, tool_name="search_conversations")
+        logger.info("Searching conversations (limit=%d)", limit)
 
-            await ctx.report_progress(
-                progress=0, total=100, message="Searching messages"
-            )
+        await ctx.report_progress(progress=0, total=100, message="Searching messages")
 
-            result = await extractor.search_conversations(keywords, limit=limit)
+        result = await extractor.search_conversations(keywords, limit=limit)
 
-            await ctx.report_progress(progress=100, total=100, message="Complete")
+        await ctx.report_progress(progress=100, total=100, message="Complete")
 
-            return result
-
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "search_conversations")
-        except Exception as e:
-            raise_tool_error(e, "search_conversations")  # NoReturn
+        return result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -283,6 +251,7 @@ def register_messaging_tools(
         },
         tags={"messaging", "actions"},
     )
+    @tool_errors
     async def archive_conversation(
         thread_id: str,
         ctx: Context,
@@ -307,23 +276,13 @@ def register_messaging_tools(
             Dict with url, thread_id, participant (the thread's names, or null)
             and status: "archived" or "already_archived".
         """
-        try:
-            thread_id = normalize_thread_id(thread_id)
-            extractor = await get_ready_extractor(ctx, tool_name="archive_conversation")
-            logger.info("Archiving conversation")
-            await ctx.report_progress(
-                progress=0, total=100, message="Opening conversation"
-            )
-            result = await extractor.archive_conversation(thread_id)
-            await ctx.report_progress(progress=100, total=100, message="Complete")
-            return result
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "archive_conversation")
-        except Exception as e:
-            raise_tool_error(e, "archive_conversation")  # NoReturn
+        thread_id = normalize_thread_id(thread_id)
+        extractor = await get_ready_extractor(ctx, tool_name="archive_conversation")
+        logger.info("Archiving conversation")
+        await ctx.report_progress(progress=0, total=100, message="Opening conversation")
+        result = await extractor.archive_conversation(thread_id)
+        await ctx.report_progress(progress=100, total=100, message="Complete")
+        return result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -331,6 +290,7 @@ def register_messaging_tools(
         annotations={"destructiveHint": True, "openWorldHint": True},
         tags={"messaging", "actions"},
     )
+    @tool_errors
     async def send_message(
         linkedin_username: str,
         message: str,
@@ -358,7 +318,7 @@ def register_messaging_tools(
         flow. It is not a safe reply path for an existing recruiter/InMail or
         messaging thread: it may create a separate DM even after you inspect
         that thread with get_conversation or search_conversations. Those tools
-        only read an existing thread; pass its thread_id here to reply in it.
+        only read an existing thread. To reply, use reply_to_conversation with the thread's id instead or pass thread_id here.
 
         The recipient must be directly messageable from the profile page. If
         LinkedIn does not expose a normal Message action, use connect_with_person
@@ -385,11 +345,11 @@ def register_messaging_tools(
         Args:
             linkedin_username: LinkedIn username of the recipient; a full
                 profile URL is accepted too. Ignored when thread_id is given.
-            message: Message text to send. Line breaks (LF or CRLF) are kept, so
-                a multi-paragraph message is sent whole; blank lines before the
-                first line or after the last, and spaces at the end of a line,
-                are dropped. Every other C0 control character, including tab
-                and a CR outside CRLF, and DEL are rejected.
+            message: Message text. LF, CRLF and CR all end a line; an empty line
+                separates paragraphs and is kept. Whitespace-only lines count as
+                empty, and leading and trailing whitespace of the whole message
+                is removed, as LinkedIn does when sending. Tab, other control
+                characters, DEL, U+0085, U+2028 and U+2029 are refused.
             confirm_send: Must be True to send the message
             ctx: FastMCP context for progress reporting
             profile_urn: Optional profile URN (e.g. ACoAAB...) to verify against
@@ -421,79 +381,66 @@ def register_messaging_tools(
             ``thread_unavailable`` means LinkedIn did not open the requested
             thread and nothing was typed.
         """
+        # Answered before a session is acquired. Caller-owned message
+        # validation needs no browser, and acquiring one can spend a login
+        # attempt and come back as an authentication error instead of the
+        # refusal the caller can act on. Inside the `try` because building
+        # the refusal normalizes the recipient, and an unusable one raises
+        # `InvalidReferenceError`; outside, that error would skip
+        # `raise_tool_error` and reach the caller masked by
+        # `mask_error_details` instead of naming the correction.
+        if thread_id is not None:
+            # A reply is addressed by its thread alone, so the username is
+            # not normalized: it plays no part and must not be able to
+            # refuse, or redirect, a reply.
+            if profile_urn is not None:
+                raise InvalidReferenceError(THREAD_REPLY_PROFILE_URN_REFUSAL)
+            thread_id = normalize_reply_thread_id(thread_id)
+            refusal = refuse_an_invalid_reply(thread_id, message)
+            if refusal is not None:
+                return refusal
+        else:
+            refusal = refuse_an_invalid_message(linkedin_username, message)
+            if refusal is not None:
+                return refusal
+            linkedin_username = normalize_person_identifier(linkedin_username)
+            if profile_urn is not None:
+                profile_urn = normalize_profile_urn(profile_urn)
+        extractor = await get_ready_extractor(ctx, tool_name="send_message")
+
+        if thread_id is not None:
+            logger.info("Replying in thread (confirm_send=%s)", confirm_send)
+            await ctx.report_progress(
+                progress=0, total=100, message="Replying in thread"
+            )
+            result = await extractor.send_message(
+                linkedin_username,
+                message,
+                confirm_send=confirm_send,
+                thread_id=thread_id,
+            )
+        else:
+            logger.info(
+                "Sending message (confirm_send=%s)",
+                confirm_send,
+            )
+            await ctx.report_progress(progress=0, total=100, message="Sending message")
+            result = await extractor.send_message(
+                linkedin_username,
+                message,
+                confirm_send=confirm_send,
+                profile_urn=profile_urn,
+            )
+
         try:
-            # Answered before a session is acquired. Caller-owned message
-            # validation needs no browser, and acquiring one can spend a login
-            # attempt and come back as an authentication error instead of the
-            # refusal the caller can act on. Inside the `try` because building
-            # the refusal normalizes the recipient, and an unusable one raises
-            # `InvalidReferenceError`; outside, that error would skip
-            # `raise_tool_error` and reach the caller masked by
-            # `mask_error_details` instead of naming the correction.
-            if thread_id is not None:
-                # A reply is addressed by its thread alone, so the username is
-                # not normalized: it plays no part and must not be able to
-                # refuse, or redirect, a reply.
-                if profile_urn is not None:
-                    raise InvalidReferenceError(THREAD_REPLY_PROFILE_URN_REFUSAL)
-                thread_id = normalize_reply_thread_id(thread_id)
-                refusal = refuse_an_invalid_thread_message(thread_id, message)
-                if refusal is not None:
-                    return refusal
-            else:
-                refusal = refuse_an_invalid_message(linkedin_username, message)
-                if refusal is not None:
-                    return refusal
-                linkedin_username = normalize_person_identifier(linkedin_username)
-                if profile_urn is not None:
-                    profile_urn = normalize_profile_urn(profile_urn)
-            extractor = await get_ready_extractor(ctx, tool_name="send_message")
+            with before_the_reply_deadline():
+                await ctx.report_progress(progress=100, total=100, message="Complete")
+        except BaseException:
+            if result.get("retry_safe") is False:
+                logger.warning(SEND_INTERRUPTED_WARNING)
+            raise
 
-            if thread_id is not None:
-                logger.info("Replying in thread (confirm_send=%s)", confirm_send)
-                await ctx.report_progress(
-                    progress=0, total=100, message="Replying in thread"
-                )
-                result = await extractor.send_message(
-                    linkedin_username,
-                    message,
-                    confirm_send=confirm_send,
-                    thread_id=thread_id,
-                )
-            else:
-                logger.info(
-                    "Sending message (confirm_send=%s)",
-                    confirm_send,
-                )
-                await ctx.report_progress(
-                    progress=0, total=100, message="Sending message"
-                )
-                result = await extractor.send_message(
-                    linkedin_username,
-                    message,
-                    confirm_send=confirm_send,
-                    profile_urn=profile_urn,
-                )
-
-            try:
-                with before_the_reply_deadline():
-                    await ctx.report_progress(
-                        progress=100, total=100, message="Complete"
-                    )
-            except BaseException:
-                if result.get("retry_safe") is False:
-                    logger.warning(SEND_INTERRUPTED_WARNING)
-                raise
-
-            return result
-
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "send_message")
-        except Exception as e:
-            raise_tool_error(e, "send_message")  # NoReturn
+        return result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -501,6 +448,7 @@ def register_messaging_tools(
         annotations={"destructiveHint": True, "openWorldHint": True},
         tags={"messaging", "actions"},
     )
+    @tool_errors
     async def reply_to_conversation(
         thread_id: str,
         message: str,
@@ -526,37 +474,23 @@ def register_messaging_tools(
             Dict with url, status, message, recipient_selected, sent, and
             retry_safe, matching send_message with thread_id.
         """
+        thread_id = normalize_reply_thread_id(thread_id)
+        refusal = refuse_an_invalid_reply(thread_id, message)
+        if refusal is not None:
+            return refusal
+        extractor = await get_ready_extractor(ctx, tool_name="reply_to_conversation")
+        logger.info("Replying in thread (confirm_send=%s)", confirm_send)
+        await ctx.report_progress(progress=0, total=100, message="Replying in thread")
+        result = await extractor.reply_to_conversation(
+            thread_id,
+            message,
+            confirm_send=confirm_send,
+        )
         try:
-            thread_id = normalize_reply_thread_id(thread_id)
-            refusal = refuse_an_invalid_thread_message(thread_id, message)
-            if refusal is not None:
-                return refusal
-            extractor = await get_ready_extractor(
-                ctx, tool_name="reply_to_conversation"
-            )
-            logger.info("Replying in thread (confirm_send=%s)", confirm_send)
-            await ctx.report_progress(
-                progress=0, total=100, message="Replying in thread"
-            )
-            result = await extractor.reply_to_conversation(
-                thread_id,
-                message,
-                confirm_send=confirm_send,
-            )
-            try:
-                with before_the_reply_deadline():
-                    await ctx.report_progress(
-                        progress=100, total=100, message="Complete"
-                    )
-            except BaseException:
-                if result.get("retry_safe") is False:
-                    logger.warning(SEND_INTERRUPTED_WARNING)
-                raise
-            return result
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "reply_to_conversation")
-        except Exception as e:
-            raise_tool_error(e, "reply_to_conversation")  # NoReturn
+            with before_the_reply_deadline():
+                await ctx.report_progress(progress=100, total=100, message="Complete")
+        except BaseException:
+            if result.get("retry_safe") is False:
+                logger.warning(SEND_INTERRUPTED_WARNING)
+            raise
+        return result

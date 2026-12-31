@@ -1,4 +1,4 @@
-"""Core browser management, authentication, and scraping utilities."""
+"""Core browser management, authentication, and page-reading utilities."""
 
 from typing import TYPE_CHECKING
 
@@ -15,14 +15,15 @@ from .destination import is_another_site, is_linkedin_landing, raise_if_off_link
 from .exceptions import (
     AccountRestrictedError,
     AuthenticationError,
+    BrowserLostError,
     ElementNotFoundError,
-    LinkedInScraperException,
+    LinkedInOperationError,
     NetworkError,
     OffLinkedInLandingError,
+    PageReadError,
     ProfileNotFoundError,
     ProxyConnectionError,
     RateLimitError,
-    ScrapingError,
 )
 from .proxy_errors import (
     as_proxy_error,
@@ -58,18 +59,19 @@ def __getattr__(name: str) -> object:
 __all__ = [
     "AccountRestrictedError",
     "AuthenticationError",
+    "BrowserLostError",
     "BrowserManager",
     "await_deferring_cancels",
     "detect_auth_barrier",
     "detect_auth_barrier_quick",
     "ElementNotFoundError",
-    "LinkedInScraperException",
+    "LinkedInOperationError",
     "NetworkError",
     "OffLinkedInLandingError",
+    "PageReadError",
     "ProfileNotFoundError",
     "ProxyConnectionError",
     "RateLimitError",
-    "ScrapingError",
     "as_proxy_error",
     "goto_reporting_proxy_errors",
     "is_proxy_error",

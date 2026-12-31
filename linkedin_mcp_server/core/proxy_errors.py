@@ -8,9 +8,8 @@ two apart before they draw that conclusion.
 
 import asyncio
 import logging
-import re
 from typing import Any
-from urllib.parse import quote, quote_plus, unquote, unquote_plus, urlsplit
+from urllib.parse import quote
 
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -34,7 +33,7 @@ def _browser_config() -> BrowserConfig:
         from linkedin_mcp_server.config import get_config
 
         return get_config().browser
-    except Exception:
+    except Exception:  # noqa: BLE001
         return BrowserConfig()
 
 
@@ -72,104 +71,6 @@ def is_proxy_error(error: BaseException) -> bool:
     )
 
 
-def _proxy_server_userinfo_secrets(proxy_server: str | None) -> list[str]:
-    """Credentials that live in *proxy_server*'s userinfo and nowhere else.
-
-    ``validate()`` normally moves these into ``proxy_username`` and
-    ``proxy_password`` and stores a host:port URL. A config that has not been
-    through that split still holds the secret in the URL, and so does a
-    ``PROXY_SERVER`` whose ``@`` was percent-encoded, which ``urlsplit`` then
-    reads as a hostname. This interpreter also leaves percent-encoding in
-    place on ``username`` and ``password``, so the decoded form is produced
-    here. The host is not a secret and is not returned.
-    """
-    if not proxy_server or not proxy_server.strip():
-        return []
-    raw_url = proxy_server.strip()
-    if "://" not in raw_url:
-        raw_url = f"http://{raw_url}"
-    try:
-        parsed = urlsplit(raw_url)
-    except ValueError:
-        return []
-
-    netloc = parsed.netloc
-    raw_userinfo = ""
-    if "@" in netloc:
-        raw_userinfo = netloc.rsplit("@", 1)[0]
-        decoded_userinfo = unquote(raw_userinfo)
-    else:
-        decoded_netloc = unquote(netloc)
-        if "@" not in decoded_netloc:
-            return []
-        decoded_userinfo = decoded_netloc.rsplit("@", 1)[0]
-        # The last encoded "@" separates userinfo from the host. An earlier
-        # one belongs to the password.
-        index = netloc.lower().rfind("%40")
-        if index > 0:
-            raw_userinfo = netloc[:index]
-
-    secrets: list[str] = []
-
-    def add(value: str | None) -> None:
-        if value and value not in secrets:
-            secrets.append(value)
-
-    add(raw_userinfo)
-    add(decoded_userinfo)
-    source = decoded_userinfo if ":" in decoded_userinfo else raw_userinfo
-    if ":" in source:
-        user, password = source.split(":", 1)
-        add(user)
-        add(unquote(user))
-        add(password)
-        add(unquote(password))
-        # ``+`` in userinfo is a space from ``quote_plus``. ``unquote`` leaves
-        # it, so the decoded password and its other encodings would not match.
-        add(unquote_plus(password))
-    elif source:
-        add(unquote(source))
-        add(unquote_plus(source))
-    return secrets
-
-
-# Percent-escapes only. Lowercasing the whole encoding would treat a
-# differently-cased copy of the secret as a second secret.
-_PERCENT_HEX = re.compile(r"%[0-9A-Fa-f]{2}")
-
-
-def _lower_percent_hex(value: str) -> str:
-    """The same encoding with percent-escape hex in lowercase."""
-    return _PERCENT_HEX.sub(lambda match: match.group(0).lower(), value)
-
-
-def _credential_encodings(secret: str, message: str) -> list[str]:
-    """Encodings of the whole *secret* that *message* may quote.
-
-    ``quote`` writes uppercase hex. The same escapes also appear in lowercase,
-    and ``quote_plus`` writes a space as ``+``. A ``quote_plus`` form is
-    included only when that form is actually in *message*. Nothing here is a
-    slice of the surrounding text.
-    """
-    encodings: list[str] = []
-
-    def add(value: str) -> None:
-        if value and value not in encodings:
-            encodings.append(value)
-
-    add(secret)
-    add(_lower_percent_hex(secret))
-    quoted = quote(secret, safe="")
-    add(quoted)
-    add(_lower_percent_hex(quoted))
-    plus = quote_plus(secret, safe="")
-    plus_lower = _lower_percent_hex(plus)
-    if plus in message or plus_lower in message:
-        add(plus)
-        add(plus_lower)
-    return encodings
-
-
 def redact_proxy_credentials(message: str) -> str:
     """Strip the configured proxy credentials from *message*.
 
@@ -177,31 +78,14 @@ def redact_proxy_credentials(message: str) -> str:
     handlers log exceptions with their full cause chain. The username is masked
     alongside the password because residential providers encode the account,
     zone and session in it. Percent-encoded forms are covered too, since that is
-    how credentials appear inside a URL, including lowercase hex and the
-    ``quote_plus`` form of the decoded secret.
-
-    A credential that exists only as ``PROXY_SERVER`` userinfo — not also in
-    ``proxy_username`` or ``proxy_password`` — is masked the same way, including
-    the percent-encoded form of that userinfo.
+    how credentials appear inside a URL.
     """
     config = _browser_config()
-    secrets: list[str] = []
-    for secret in (
-        config.proxy_password,
-        config.proxy_username,
-        *_proxy_server_userinfo_secrets(config.proxy_server),
-    ):
-        if secret and secret not in secrets:
-            secrets.append(secret)
-    variants: list[str] = []
-    for secret in secrets:
-        for variant in _credential_encodings(secret, message):
-            if variant not in variants:
-                variants.append(variant)
-    # Longest first, so an encoded userinfo blob is removed whole before a
-    # shorter piece of it splits the encoding and leaves the rest visible.
-    for variant in sorted(variants, key=len, reverse=True):
-        message = message.replace(variant, "***")
+    for secret in (config.proxy_password, config.proxy_username):
+        if not secret:
+            continue
+        for variant in (secret, quote(secret, safe="")):
+            message = message.replace(variant, "***")
     return message
 
 
@@ -218,11 +102,9 @@ def as_proxy_error(error: BaseException) -> ProxyConnectionError:
     server = _browser_config().proxy_server or "the configured proxy"
     detail = redact_proxy_credentials(str(error))
     return ProxyConnectionError(
-        redact_proxy_credentials(
-            f"Could not reach LinkedIn through proxy {server}: {detail}. "
-            "Check that the proxy is running and that its address and credentials "
-            "are correct. The saved LinkedIn session was not changed."
-        )
+        f"Could not reach LinkedIn through proxy {server}: {detail}. "
+        "Check that the proxy is running and that its address and credentials "
+        "are correct. The saved LinkedIn session was not changed."
     )
 
 
@@ -247,7 +129,7 @@ def redacted_copy(error: Exception) -> Exception:
         return error
     try:
         return type(error)(redacted)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return ProxyConnectionError(redacted)
 
 
@@ -269,12 +151,10 @@ def raise_if_proxy_configured(error: BaseException) -> None:
     server = _browser_config().proxy_server
     detail = redact_proxy_credentials(str(error))
     raise ProxyConnectionError(
-        redact_proxy_credentials(
-            f"LinkedIn could not be reached through proxy {server}: {detail}. "
-            "Wrong proxy credentials look exactly like this, because the browser "
-            "retries the challenge until the page times out. Check the proxy "
-            "address and credentials. The saved LinkedIn session was not changed."
-        )
+        f"LinkedIn could not be reached through proxy {server}: {detail}. "
+        "Wrong proxy credentials look exactly like this, because the browser "
+        "retries the challenge until the page times out. Check the proxy "
+        "address and credentials. The saved LinkedIn session was not changed."
     ) from None
 
 
@@ -284,6 +164,8 @@ def raise_if_proxy_configured(error: BaseException) -> None:
 #: request of a fresh browser is not sent for seconds after that call (1.1s to
 #: 2.5s on a green idle leg; a loaded one never sent it inside 30s), so a clock
 #: that starts at the call expires before the origin has anything to answer.
+#: A held request is inside this budget: the gate's 20s deadline leaves the
+#: answer ten seconds, and the relay drops a silent tunnel at 30s.
 NAVIGATION_BUDGET_MS = 30_000
 #: How long to wait for the browser to send the request at all. A wedged
 #: browser never emits one, and the navigation budget cannot start then, so
@@ -292,7 +174,12 @@ STARTUP_BUDGET_MS = 30_000
 
 
 def _page_reports_requests(page: Any) -> bool:
-    """Whether *page* is a real page, not a stand-in whose ``on`` is invented."""
+    """Whether *page* is a real page, not a stand-in whose ``on`` is invented.
+
+    A mock grows ``on`` the moment it is asked for, and treating that as a
+    listener would wait for a request the stand-in never emits. A method that
+    exists on the class is one the page actually has.
+    """
     kind = type(page)
     return callable(getattr(kind, "on", None)) and callable(
         getattr(kind, "remove_listener", None)
@@ -300,7 +187,11 @@ def _page_reports_requests(page: Any) -> bool:
 
 
 def _is_main_frame_navigation(page: Any, request: Any) -> bool:
-    """Whether *request* is the navigation ``goto`` is waiting on."""
+    """Whether *request* is the navigation ``goto`` is waiting on.
+
+    A subresource, or a frame that is not the page's main one, must not start
+    the budget: the answer the gate holds is the main document.
+    """
     is_navigation = getattr(request, "is_navigation_request", None)
     if callable(is_navigation) and not is_navigation():
         return False
@@ -355,6 +246,8 @@ async def _goto_within_budget(
         sent.set_result(None)
 
     page.on("request", on_request)
+    # ``timeout=0`` turns the driver's clock off. It would otherwise include
+    # the time before this browser sends anything, which is not the navigation.
     goto = asyncio.ensure_future(page.goto(url, timeout=0, **kwargs))
     try:
         await asyncio.wait(
@@ -416,7 +309,6 @@ def proxy_hint() -> str:
     server = _browser_config().proxy_server
     if not server:
         return ""
-    server = redact_proxy_credentials(server)
     return (
         f" Traffic is routed through proxy {server}; if it is unreachable or "
         "its credentials are wrong, that looks the same as a failed sign-in."

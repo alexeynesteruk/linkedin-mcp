@@ -32,22 +32,22 @@ import pytest
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
 
-import linkedin_mcp_server.daemon_owner as daemon_owner
+import linkedin_mcp_server.daemon.owner as daemon_owner
 import linkedin_mcp_server.process_tree as process_tree
 from linkedin_mcp_server.config.schema import AppConfig
-from linkedin_mcp_server.daemon import daemon_would_be_used
-from linkedin_mcp_server.daemon_liveness import OwnerCallLivenessMiddleware
-from linkedin_mcp_server.daemon_proxy import (
+from linkedin_mcp_server.daemon.discovery import daemon_would_be_used
+from linkedin_mcp_server.daemon.liveness import OwnerCallLivenessMiddleware
+from linkedin_mcp_server.daemon.proxy import (
     FrontendCallHeartbeatMiddleware,
     OwnerUnreachableError,
 )
-from linkedin_mcp_server.storage_class import Classification, StorageClass
 from linkedin_mcp_server.server_role import (
     ServerRole,
     a_held_profile_means_this_owner_must_go,
     hard_exit_required,
     set_process_role,
 )
+from linkedin_mcp_server.storage_class import Classification, StorageClass
 
 
 def _context() -> Any:
@@ -98,8 +98,6 @@ def test_an_owner_never_names_its_own_group_to_the_guardian(
         raise _Spawned
 
     monkeypatch.setattr(process_tree, "_IS_WINDOWS", False)
-    monkeypatch.setattr(process_tree, "_browser_guardian_process", None)
-    monkeypatch.setattr(process_tree, "_browser_guardian_control_fd", None)
     monkeypatch.setattr(os, "getpid", lambda: 4242)
     monkeypatch.setattr(os, "getpgrp", lambda: 4242, raising=False)
     monkeypatch.setattr(subprocess, "Popen", spawn)
@@ -204,7 +202,7 @@ async def test_an_owner_exiting_after_an_unconfirmed_close_sends_no_signal(
             def QueryInformationJobObject(
                 handle: int, information: int
             ) -> tuple[int, ...]:
-                return (current, 700) if browser["alive"] else (current,)
+                return (current, current + 1) if browser["alive"] else (current,)
 
             @staticmethod
             def IsProcessInJob(handle: ProcessHandle, job: Any) -> bool:
@@ -255,6 +253,10 @@ def test_an_unanswered_job_membership_never_terminates_or_proves_the_drain(
     platform.
     """
     current = os.getpid()
+    # Derived from the real id rather than a constant such as 700, which could
+    # collide with this worker's own id and take the drain's self-exclusion
+    # branch instead. Only the doubles below ever see it.
+    candidate = current + 1
     terminated: list[int] = []
     opened: list[int] = []
     in_the_adopted_job: list[int] = []
@@ -289,7 +291,7 @@ def test_an_unanswered_job_membership_never_terminates_or_proves_the_drain(
         @staticmethod
         def QueryInformationJobObject(handle: int, information: int) -> tuple[int, ...]:
             # The member leaves the Job only if something terminates it.
-            return (current,) if terminated else (current, 700)
+            return (current,) if terminated else (current, candidate)
 
         @staticmethod
         def IsProcessInJob(handle: ProcessHandle, job: Any) -> bool:
@@ -332,12 +334,12 @@ def test_an_unanswered_job_membership_never_terminates_or_proves_the_drain(
     # so the witness counts only once the modelled question was actually put.
     if unknown_jobs:
         pytest.fail(f"membership was asked of a Job not modelled: {unknown_jobs!r}")
-    if 700 not in opened:
-        pytest.fail(f"candidate 700 was never opened: {opened!r}")
-    if 700 not in in_the_adopted_job:
-        pytest.fail("candidate 700 was never confirmed in the adopted Job")
-    if 700 not in unanswered:
-        pytest.fail("the installer Job was never asked about candidate 700")
+    if candidate not in opened:
+        pytest.fail(f"candidate {candidate} was never opened: {opened!r}")
+    if candidate not in in_the_adopted_job:
+        pytest.fail(f"candidate {candidate} was never confirmed in the adopted Job")
+    if candidate not in unanswered:
+        pytest.fail(f"the installer Job was never asked about candidate {candidate}")
 
     assert terminated == []
     assert proved is False
@@ -359,7 +361,8 @@ def test_a_custom_browser_keeps_the_direct_server(
     real directories are, a storage refusal must not stand in for this one.
     """
     monkeypatch.setattr(
-        "linkedin_mcp_server.daemon.get_runtime_id", lambda: "linux-amd64-host"
+        "linkedin_mcp_server.daemon.discovery.get_runtime_id",
+        lambda: "linux-amd64-host",
     )
     monkeypatch.setattr(
         "linkedin_mcp_server.storage_class.classify",

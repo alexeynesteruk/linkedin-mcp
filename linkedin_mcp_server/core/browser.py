@@ -6,8 +6,8 @@ import json
 import logging
 import os
 import re
-from pathlib import Path
 from collections.abc import Callable, Coroutine, Mapping
+from pathlib import Path
 from typing import Any, TypeVar
 
 from patchright.async_api import (
@@ -17,13 +17,13 @@ from patchright.async_api import (
     async_playwright,
 )
 
+from linkedin_mcp_server.browser_downgrade import refuse_a_downgrade
 from linkedin_mcp_server.common_utils import (
     harden_linkedin_tree,
     secure_mkdir,
     secure_write_text,
 )
-
-from linkedin_mcp_server.browser_downgrade import refuse_a_downgrade
+from linkedin_mcp_server.debug_utils import hold_message_send
 from linkedin_mcp_server.exceptions import (
     BrowserDowngradeError,
     BrowserShutdownUnconfirmedError,
@@ -43,7 +43,7 @@ from linkedin_mcp_server.process_tree import (
 )
 
 from .exceptions import NetworkError, ProxyConnectionError
-from .throttle import watch_responses
+from .throttle import unwatch_responses, watch_responses
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +153,7 @@ class BrowserManager:
         self._containment: WindowsJob | None = None
         self._context: BrowserContext | None = None
         self._page: Page | None = None
+        self._page_crashed = False
         self._is_authenticated = False
         #: Set when a headed launch was attempted and refused, which is the only
         #: reliable way to learn that this machine has nowhere to put a window.
@@ -264,7 +265,7 @@ class BrowserManager:
             return None
         try:
             registry_path = playwright.chromium.executable_path
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Could not resolve the browser executable: %s", exc)
             return None
         # The registry answers with `... || ""` when nothing is installed, and
@@ -462,6 +463,7 @@ class BrowserManager:
             # Chromium has no role in storing or acknowledging safety holds.
             browser_environment.pop("LINKEDIN_SAFETY_DATABASE_URL", None)
             browser_environment.pop("LINKEDIN_HTTP_TOKEN", None)
+            browser_environment.pop("LINKEDIN_MCP_HTTP_TOKEN", None)
             context_options["env"] = browser_environment
 
             # No ``user_agent`` here, deliberately. Patchright leaves the client
@@ -479,7 +481,7 @@ class BrowserManager:
                 # never returns a context. Retain its group while the Node driver's
                 # ancestry still makes it discoverable.
                 if await self._remember_detached_groups():
-                    raise asyncio.CancelledError
+                    raise asyncio.CancelledError from exc
                 # A headed launch needs somewhere to put a window, and whether
                 # this machine has one cannot be decided from the platform name
                 # alone: a Mac reached over SSH, a launchd daemon, or a CI
@@ -507,7 +509,7 @@ class BrowserManager:
                 # nothing to a child that already read it. A driver that keeps
                 # promoting `other` targets would put a component extension's
                 # page into `context.pages`, and the code below takes the first
-                # one as the page to authenticate and scrape with.
+                # one as the page to authenticate and read with.
                 # Bounded, and a failure aborts the fallback. Starting another
                 # Chromium while the first driver may still own this profile is
                 # concurrent access, so only a confirmed driver stop may proceed.
@@ -515,7 +517,7 @@ class BrowserManager:
                     await asyncio.wait_for(
                         driver.stop(), timeout=_CLEANUP_TIMEOUT_SECONDS
                     )
-                except Exception as stop_exc:
+                except Exception as stop_exc:  # noqa: BLE001
                     logger.warning(
                         "The refused driver did not stop (%s); aborting the fallback.",
                         type(stop_exc).__name__,
@@ -556,7 +558,7 @@ class BrowserManager:
                     # The drain was worth finishing; the fallback is not. Held
                     # back only until this launch was proved gone, and re-raised
                     # now rather than opening a browser nobody is waiting for.
-                    raise asyncio.CancelledError
+                    raise asyncio.CancelledError from exc
                 driver = await self._start_contained_driver()
 
                 context_options["headless"] = True
@@ -567,7 +569,7 @@ class BrowserManager:
                         self.user_data_dir,
                         **context_options,
                     )
-                except Exception as retry_exc:
+                except Exception as retry_exc:  # noqa: BLE001
                     # Logged before it is discarded. The raise below keeps the
                     # first error because that is the one that says what went
                     # wrong, but losing the second entirely would leave whoever
@@ -602,6 +604,10 @@ class BrowserManager:
                     "last window, which is measured only on macOS."
                 )
 
+            # On the context, before any page opens: a hold on one page leaves
+            # every other page, and any page that replaces it, sending for real.
+            await hold_message_send(self._context, logger)
+
             startup = (
                 self._context.pages[0]
                 if self._context.pages
@@ -614,7 +620,15 @@ class BrowserManager:
                 self._page = await open_hidden_page(self._context, startup)
             else:
                 self._page = startup
+            # A renderer crash (such as an OOM kill) leaves the page open
+            # and the browser connected, and every later call on the page
+            # fails. Only this event says so; see ``page_crashed``.
+            self._page_crashed = False
             self._watch_for_loss(self._context, self._page)
+
+            # Before anything navigates: a status nobody was listening for is
+            # gone, and the first navigation is the one that most often
+            # arrives throttled.
             watch_responses(self._page)
 
             logger.info("Browser context and page ready")
@@ -730,7 +744,7 @@ class BrowserManager:
             ) from None
         except NetworkError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             raise NetworkError(
                 f"CDP failed while {stage} at {url} ({type(exc).__name__}: {exc}). "
                 "Check the web-headed tunnel and agent-chrome. "
@@ -751,6 +765,9 @@ class BrowserManager:
         if self._close_proven:
             return True
 
+        if self._close_interrupted:
+            return False
+        confirmed = True
         page = self._page
         playwright = self._playwright
         self._context = None
@@ -764,7 +781,8 @@ class BrowserManager:
                     await asyncio.wait_for(
                         page.close(), timeout=_CLEANUP_TIMEOUT_SECONDS
                     )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
+                confirmed = False
                 logger.warning(
                     "Could not close the LinkedIn tab (%s). The remote Chrome "
                     "is left running.",
@@ -776,12 +794,16 @@ class BrowserManager:
                 await asyncio.wait_for(
                     playwright.stop(), timeout=_CLEANUP_TIMEOUT_SECONDS
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
+                confirmed = False
                 logger.warning(
                     "Could not disconnect from Chrome (%s). The remote Chrome "
                     "is left running.",
                     type(exc).__name__,
                 )
+
+        if not confirmed:
+            return False
 
         # No browser was launched, so there is no process tree to drain. A
         # drain that scanned a marker we never handed to a process would still
@@ -872,7 +894,7 @@ class BrowserManager:
                     "Timed out closing browser context after %ss",
                     _CLEANUP_TIMEOUT_SECONDS,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 confirmed = False
                 logger.error("Error closing browser context: %s", exc)
 
@@ -887,7 +909,7 @@ class BrowserManager:
                     "Timed out stopping playwright after %ss",
                     _CLEANUP_TIMEOUT_SECONDS,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 confirmed = False
                 logger.error("Error stopping playwright: %s", exc)
 
@@ -945,7 +967,9 @@ class BrowserManager:
         """
         return self._close_confirmed
 
-    def _watch_for_loss(self, context: BrowserContext, page: Page) -> None:
+    def _watch_for_loss(
+        self, context: BrowserContext, page: Page, *, page_only: bool = False
+    ) -> None:
         """Record the moment Patchright reports this launch's page unusable.
 
         Events rather than polling, for the one loss nothing else reports: a
@@ -959,9 +983,12 @@ class BrowserManager:
         launch cannot mark the next one.
         """
 
-        def noting(reason: str) -> Callable[[object], None]:
+        def noting(reason: str, *, is_page: bool = False) -> Callable[[object], None]:
+            watched = page if is_page else context
+
             def note(_source: object) -> None:
-                if self._page is page and self._lost is None:
+                current = self._page if is_page else self._context
+                if self._page is not None and current is watched and self._lost is None:
                     self._lost = reason
 
             return note
@@ -972,8 +999,10 @@ class BrowserManager:
         # because a listener could not be attached would trade a degraded check
         # for no browser at all.
         try:
-            page.on("close", noting("the page was closed"))
-            page.on("crash", noting("the page crashed"))
+            page.on("close", noting("the page was closed", is_page=True))
+            page.on("crash", self._note_page_crash)
+            if page_only:
+                return
             context.on("close", noting("the browser context was closed"))
             browser = context.browser
             if browser is not None:
@@ -1012,6 +1041,74 @@ class BrowserManager:
                 "Browser not started. Use async context manager or call start()."
             )
         return self._page
+
+    @property
+    def page_crashed(self) -> bool:
+        """Whether the renderer behind :attr:`page` crashed in this launch.
+
+        ``page.is_closed()`` stays false after a crash and the browser stays
+        connected, so neither can say it happened.
+        """
+        return self._page_crashed
+
+    def _note_page_crash(self, page: Page) -> None:
+        if page is not self._page:
+            return
+        self._page_crashed = True
+        self._lost = self._lost or "the page crashed"
+        logger.warning("The browser page crashed; the next tool call shuts it down")
+
+    async def renew_page(self) -> bool:
+        """Replace :attr:`page` with a fresh tab and close the old one.
+
+        A tab keeps its renderer process for as long as it lives, and a
+        renderer gives little of what a LinkedIn page took back to the system
+        when the tab navigates on. Measured in the server's own image against
+        a page that loads 300 list rows: one tab reading it six times held
+        490 to 725 MB of renderer memory between reads, while a tab replaced
+        after each read held 175 MB. In a long-running server that stays busy,
+        the idle close never comes, and the container's memory limit did. A
+        new tab gets a new renderer and the old one exits with its tab.
+
+        The new tab exists before the old one closes, because a context left
+        with no page may take Chromium down with it. Returns whether the old
+        tab was closed; when it would not close in time it is left to the
+        browser's own teardown, and the new tab is used regardless, since a
+        renderer too busy to close is the one no call should land on again.
+
+        A windowless browser keeps its tab. Its page is a hidden target that
+        takes a browser-level session to create, and nothing here could close
+        that session or a target that failed to attach.
+        """
+        if (
+            self._attached
+            or self._context is None
+            or self._page is None
+            or self._windowless
+        ):
+            return False
+        old = self._page
+        # The new tab is adopted before *old* is closed: a close that hangs is
+        # cut short by the caller's timeout, and by then no later call may
+        # still be pointed at the tab that would not close.
+        self._page = await self._context.new_page()
+        self._page_crashed = False
+        self._lost = None
+        self._watch_for_loss(self._context, self._page, page_only=True)
+        watch_responses(self._page)
+        unwatch_responses(old)
+        try:
+            await asyncio.wait_for(old.close(), timeout=_CLEANUP_TIMEOUT_SECONDS)
+        except TimeoutError:
+            logger.warning(
+                "The previous tab did not close within %ss; using a new one",
+                _CLEANUP_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not close the previous tab: %s", exc)
+        else:
+            return True
+        return False
 
     @property
     def context(self) -> BrowserContext:

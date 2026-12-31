@@ -253,7 +253,7 @@ def _the_root_to_ourselves(profile_dir: Path) -> Generator[None]:
     the artifacts rotation moves, so a rotating peer and a claiming peer do not
     touch the same files.
     """
-    from linkedin_mcp_server.profile_lease import acquire_locked_fd, _release_locked_fd
+    from linkedin_mcp_server.profile_lease import _release_locked_fd, acquire_locked_fd
 
     lock_path = auth_root(profile_dir) / CLAIM_LOCK_FILE
     secure_mkdir(lock_path.parent)
@@ -386,7 +386,7 @@ def _read_json(path: Path) -> dict[str, Any] | None:
         return None
     try:
         data = json.loads(path.read_text())
-    except (OSError, UnicodeError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError):
         logger.warning("Ignoring unreadable ownership marker: %s", path)
         return None
     if not isinstance(data, dict):
@@ -407,8 +407,8 @@ def _refusal_message(profile_dir: Path, claimed: Path | None) -> str:
 def _unclaimable_message(profile_dir: Path) -> str:
     return (
         f"Refusing to use {profile_dir} as a browser profile: "
-        f"{profile_dir.parent} already holds files that are not ours. "
-        "Point USER_DATA_DIR at a profile under a dedicated empty parent. "
-        "Use --claim-profile-root only after reviewing the parent directory. "
-        "Rotation and logout can move or delete session files there."
+        f"{profile_dir.parent} already holds files that are not ours, and this "
+        "server moves and deletes that whole directory when it rotates or "
+        "clears a session. Point USER_DATA_DIR at an empty directory, or start "
+        "once with --claim-profile-root if this really is the right place."
     )

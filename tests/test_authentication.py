@@ -11,8 +11,8 @@ from linkedin_mcp_server.exceptions import CredentialsNotFoundError
 from linkedin_mcp_server.session_state import (
     portable_cookie_path,
     runtime_profile_dir,
-    runtime_storage_state_path,
     runtime_state_path,
+    runtime_storage_state_path,
     source_state_path,
 )
 

@@ -18,10 +18,13 @@ from typing import Any
 
 import pytest
 
-from differential import harness
+from differential import baseline, harness, host_comparison
+from differential import test_preservation_gate as gate
+from differential import test_watcher as watcher_tests
 from differential.baseline import (
     BaselineRefused,
     Runtime,
+    baseline_file,
     checkout_refusal,
     interpreter_failures,
     prepare_baseline,
@@ -36,12 +39,11 @@ from differential.harness import (
     judge_row,
     k2_r12_verdict,
 )
-from differential import test_preservation_gate as gate
-from differential import test_watcher as watcher_tests
 from differential.test_row_judgement import _healthy
 from differential.test_watcher import GRAMMAR, _shape
 from differential.watcher import OWNER_MODULE
-from linkedin_mcp_server import daemon_descriptor, process_tree
+from linkedin_mcp_server import process_tree
+from linkedin_mcp_server.daemon import descriptor as daemon_descriptor
 
 # The row entry with every launch replaced, and its staged profile.
 row = gate.row
@@ -128,6 +130,129 @@ def test_preparing_refuses_an_existing_checkout_before_building_anything(
         prepare_baseline(directory, pinned=pin, repo=source)
     assert not [command for command in ran if command[:1] == ["uv"]]
     assert not [command for command in ran if "patchright" in command]
+
+
+@pytest.fixture
+def shallow(repo, tmp_path) -> tuple[Path, str]:
+    """A depth-1 clone of ``repo``, at a path with an apostrophe, without its first
+    commit; returns the clone and that commit."""
+    source, first, _ = repo
+    clone = tmp_path / "reader's clone"
+    _git(tmp_path, "clone", "-q", "--depth=1", source.as_uri(), str(clone))
+    return clone, first
+
+
+def _shallow_lock(clone: Path) -> Path:
+    return clone / ".git" / "shallow.lock"
+
+
+def _read_file(clone: Path, pin: str, tmp_path: Path) -> str:
+    return baseline_file("file.txt", pinned=pin, repo=clone)
+
+
+def _read_checkout(clone: Path, pin: str, tmp_path: Path) -> str:
+    checkout = baseline._pinned_checkout(tmp_path / "baseline", pin, clone)
+    return (checkout / "file.txt").read_text()
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.wakes_late_by = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds + self.wakes_late_by
+
+
+@pytest.fixture
+def clock(monkeypatch) -> _Clock:
+    clock = _Clock()
+    monkeypatch.setattr(baseline, "time", clock)
+    return clock
+
+
+@pytest.mark.parametrize("read", [_read_file, _read_checkout], ids=["file", "checkout"])
+def test_a_fetch_refused_by_a_concurrent_fetch_gets_the_pin_once_it_finishes(
+    shallow, tmp_path, monkeypatch, read
+):
+    clone, pin = shallow
+    lock = _shallow_lock(clone)
+    lock.touch()
+    refused: list[str] = []
+    real_run = baseline._run
+
+    def other_fetch_finishes_after_a_refusal(command, **kwargs):
+        result = real_run(command, **kwargs)
+        if "fetch" in command and "shallow.lock" in result.stderr:
+            refused.append(result.stderr)
+            lock.unlink()
+        return result
+
+    monkeypatch.setattr(baseline, "_run", other_fetch_finishes_after_a_refusal)
+    assert read(clone, pin, tmp_path) == "1\n"
+    assert len(refused) == 1
+
+
+def test_a_fetch_that_loses_to_a_concurrent_fetch_of_the_pin_reads_the_pin(
+    shallow, monkeypatch
+):
+    clone, pin = shallow
+    real_run = baseline._run
+
+    def other_fetch_installs_the_pin_first(command, **kwargs):
+        if "fetch" not in command:
+            return real_run(command, **kwargs)
+        real_run(command, **kwargs)
+        return subprocess.CompletedProcess(
+            command, 128, "", "fatal: shallow file has changed since we read it\n"
+        )
+
+    monkeypatch.setattr(baseline, "_run", other_fetch_installs_the_pin_first)
+    assert baseline_file("file.txt", pinned=pin, repo=clone) == "1\n"
+
+
+def test_a_lock_nobody_releases_is_refused_before_the_patience_runs_out(
+    shallow, monkeypatch, clock
+):
+    clone, pin = shallow
+    _shallow_lock(clone).touch()
+    clock.wakes_late_by = 0.29
+    started: list[float] = []
+    real_run = baseline._run
+
+    def recording(command, **kwargs):
+        if "fetch" in command:
+            started.append(clock.now)
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(baseline, "_run", recording)
+    with pytest.raises(BaselineRefused, match=r"shallow\.lock': File exists"):
+        baseline_file("file.txt", pinned=pin, repo=clone)
+    assert len(started) > 1
+    assert max(started) < baseline._LOCK_PATIENCE
+
+
+def test_a_fetch_refused_for_another_reason_is_not_repeated(
+    shallow, monkeypatch, clock
+):
+    clone, _ = shallow
+    fetches: list[list[str]] = []
+    real_run = baseline._run
+
+    def recording(command, **kwargs):
+        if "fetch" in command:
+            if fetches:
+                pytest.fail(f"fetched again after {fetches[0]}")
+            fetches.append(list(command))
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(baseline, "_run", recording)
+    with pytest.raises(BaselineRefused, match="fetching"):
+        baseline_file("file.txt", pinned="f" * 40, repo=clone)
+    assert len(fetches) == 1
 
 
 # --- The runtime identity ------------------------------------------------------------
@@ -361,7 +486,7 @@ async def test_an_ineligible_row_never_reads_daemon_state_into_being(
 ):
     """The first E1d run's H-R12 K3 failure: the harness made the directory.
 
-    ``daemon_descriptor.read`` prepares the daemon directory before it reads.
+    ``daemon.descriptor.read`` prepares the daemon directory before it reads.
     Called on a row that must stay Direct, it created the state the row is
     then failed for. It may be called only once a descriptor exists.
     """
@@ -675,6 +800,37 @@ def test_the_gate_names_this_runtimes_own_script():
     assert harness.owner_gate(command, [harness.gate_script(harness.REPO_ROOT)])
     # Another runtime's gate script, at the same shape, is someone else's.
     assert not harness.owner_gate(command, [harness.gate_script(Path("/elsewhere"))])
+
+
+def test_a_venv_launcher_and_its_interpreter_are_one_owner_start_attempt():
+    # Measured on Windows (run 36677572983): the venv's python.exe started the
+    # gate's interpreter with the same command line and nonce, and that
+    # interpreter started the owner. One attempt, one owner.
+    gate, scripts = _gate(), [harness.gate_script(harness.REPO_ROOT)]
+    events = [
+        {**_gate_event(gate), "pid": 1776, "ppid": 3100, "t": 4.01},
+        {**_gate_event(gate), "pid": 1104, "ppid": 1776, "t": 4.01},
+        {
+            **_owner_event("process.start", in_row=True),
+            "cmdline": _OWNER_TARGET,
+            "ppid": 1104,
+            "t": 5.01,
+        },
+        {**_gate_event(gate, in_row=False), "pid": 9, "ppid": 1, "t": 4.01},
+    ]
+    # Sampled every 50 ms from 4 s to 10 s, each sample 10 ms long.
+    samples = [[end / 100 - 0.01, end / 100] for end in range(400, 1000, 5)]
+    owners, gates = harness.launch_lifetimes(events, scripts, samples)
+    assert host_comparison.owner_launches(gates, windows=True) == [[1776, 4.0]]
+    assert host_comparison.owner_launches(owners, windows=True) == [[77, 5.0]]
+    # Only there: elsewhere the same pair is two gate processes.
+    assert len(host_comparison.owner_launches(gates, windows=False)) == 2
+    # An attempt of its own is still a second one.
+    events.append(
+        {**_gate_event(gate), "pid": 2000, "start_identity": 9.0, "ppid": 1, "t": 9.01}
+    )
+    _, gates = harness.launch_lifetimes(events, scripts, samples)
+    assert len(host_comparison.owner_launches(gates, windows=True)) == 2
 
 
 def test_a_baseline_runtimes_gate_is_recognised_by_its_own_path(tmp_path):

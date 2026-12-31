@@ -9,7 +9,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-install-project --no-dev --no-editable --compile-bytecode
 
-COPY build-constraints.txt LICENSE NOTICE ./
+COPY requirements/build-constraints.txt LICENSE NOTICE ./
 COPY linkedin_mcp_server/ ./linkedin_mcp_server/
 RUN uv pip install --python /app/.venv/bin/python --no-deps --compile-bytecode \
     --build-constraints build-constraints.txt .

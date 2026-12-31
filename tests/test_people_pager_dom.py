@@ -18,7 +18,7 @@ from __future__ import annotations
 import pytest
 from patchright.async_api import async_playwright
 
-from linkedin_mcp_server.scraping.capture import (
+from linkedin_mcp_server.linkedin.capture import (
     CLICK_PEOPLE_PAGER_JS,
     PEOPLE_PAGER_PRESENT_JS,
 )

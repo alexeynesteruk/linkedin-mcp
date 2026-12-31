@@ -10,25 +10,23 @@ import logging
 from typing import Annotated, Any
 
 from fastmcp import Context, FastMCP
-from fastmcp.exceptions import ToolError
 from pydantic import BeforeValidator, Field
 
 from linkedin_mcp_server.account_safety import guarded
 from linkedin_mcp_server.callbacks import MCPContextProgressCallback
 from linkedin_mcp_server.config.schema import DEFAULT_TOOL_TIMEOUT_SECONDS
 from linkedin_mcp_server.core.exceptions import (
-    AuthenticationError,
     InvalidReferenceError,
 )
-from linkedin_mcp_server.dependencies import get_ready_extractor, handle_auth_error
-from linkedin_mcp_server.error_handler import raise_tool_error
-from linkedin_mcp_server.scraping import parse_person_sections
-from linkedin_mcp_server.scraping.contracts import (
+from linkedin_mcp_server.dependencies import get_ready_extractor, tool_errors
+from linkedin_mcp_server.error_handler import CodedToolError, ErrorCode
+from linkedin_mcp_server.linkedin import parse_person_sections
+from linkedin_mcp_server.linkedin.contracts import (
     FilterValidationError,
     invalid_note_reason,
 )
-from linkedin_mcp_server.scraping.identifiers import normalize_person_identifier
-from linkedin_mcp_server.scraping.search_urls import build_people_search_url
+from linkedin_mcp_server.linkedin.identifiers import normalize_person_identifier
+from linkedin_mcp_server.linkedin.search_urls import build_people_search_url
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +114,7 @@ def register_person_tools(
         annotations={"readOnlyHint": True, "openWorldHint": True},
         tags={"person", "scraping"},
     )
+    @tool_errors
     async def get_person_profile(
         linkedin_username: str,
         ctx: Context,
@@ -135,33 +134,24 @@ def register_person_tools(
         Returns:
             The main page and any section errors. Do not repeat an incomplete read.
         """
-        try:
-            linkedin_username = normalize_person_identifier(linkedin_username)
-            extractor = await get_ready_extractor(ctx, tool_name="get_person_profile")
-            requested, unknown = parse_person_sections(sections)
+        linkedin_username = normalize_person_identifier(linkedin_username)
+        extractor = await get_ready_extractor(ctx, tool_name="get_person_profile")
+        requested, unknown = parse_person_sections(sections)
 
-            logger.info("Reading profile")
+        logger.info("Reading profile")
 
-            cb = MCPContextProgressCallback(ctx)
-            result = await extractor.scrape_person(
-                linkedin_username,
-                requested,
-                callbacks=cb,
-                max_scrolls=0 if guarded() else max_scrolls,
-            )
+        cb = MCPContextProgressCallback(ctx)
+        result = await extractor.read_person(
+            linkedin_username,
+            requested,
+            callbacks=cb,
+            max_scrolls=0 if guarded() else max_scrolls,
+        )
 
-            if unknown:
-                result["unknown_sections"] = unknown
+        if unknown:
+            result["unknown_sections"] = unknown
 
-            return result
-
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "get_person_profile")
-        except Exception as e:
-            raise_tool_error(e, "get_person_profile")  # NoReturn
+        return result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -169,6 +159,7 @@ def register_person_tools(
         annotations={"readOnlyHint": True, "openWorldHint": True},
         tags={"person", "search"},
     )
+    @tool_errors
     async def search_people(
         keywords: str,
         ctx: Context,
@@ -187,7 +178,7 @@ def register_person_tools(
         Args:
             keywords: A specific, nonblank query requested by the user.
             ctx: FastMCP context for progress reporting.
-            location: Optional free-text filter. Prefer geo_urn for location filtering.
+            location: Numeric LinkedIn geo URN id. Use geo_urn instead for multiple locations.
             network: Optional connection-degree filter. Each element is one of
                 "F" (1st-degree), "S" (2nd-degree), "O" (3rd-degree and beyond).
                 Example: ["F"] to only return 1st-degree connections. A single
@@ -201,59 +192,50 @@ def register_person_tools(
         Returns:
             Up to three profile paths without search text, biographies or contact details.
         """
+        # The builder refuses a filter LinkedIn would ignore. Doing it here
+        # keeps that refusal off the browser: get_ready_extractor can install
+        # Chromium or rotate a login before this call would have failed.
+        # Inside this try, so a refusal that quotes a proxy secret still
+        # passes through raise_tool_error.
         try:
-            # The builder refuses a filter LinkedIn would ignore. Doing it here
-            # keeps that refusal off the browser: get_ready_extractor can install
-            # Chromium or rotate a login before this call would have failed.
-            # Inside this try, so a refusal that quotes a proxy secret still
-            # passes through raise_tool_error.
-            try:
-                build_people_search_url(
-                    keywords,
-                    location=location,
-                    network=network,
-                    current_company=current_company,
-                    geo_urn=geo_urn,
-                    connection_of=connection_of,
-                )
-            except FilterValidationError as e:
-                raise ToolError(str(e)) from e
-
-            extractor = await get_ready_extractor(ctx, tool_name="search_people")
-            logger.info("Starting people search")
-
-            await ctx.report_progress(
-                progress=0, total=100, message="Starting people search"
+            build_people_search_url(
+                keywords,
+                location=location,
+                network=network,
+                current_company=current_company,
+                geo_urn=geo_urn,
+                connection_of=connection_of,
             )
+        except FilterValidationError as e:
+            raise CodedToolError(str(e), ErrorCode.INVALID_ARGUMENT) from e
 
-            try:
-                result = await extractor.search_people(
-                    keywords,
-                    location,
-                    network=network,
-                    current_company=current_company,
-                    geo_urn=geo_urn,
-                    connection_of=connection_of,
-                    max_pages=max_pages,
-                    tool_timeout=tool_timeout,
-                )
-            except FilterValidationError as e:
-                # Validation messages carry actionable detail; surface
-                # them as ToolError so mask_error_details doesn't reduce
-                # them to "Error calling tool 'search_people'".
-                raise ToolError(str(e)) from e
+        extractor = await get_ready_extractor(ctx, tool_name="search_people")
+        logger.info("Starting people search")
 
-            await ctx.report_progress(progress=100, total=100, message="Complete")
+        await ctx.report_progress(
+            progress=0, total=100, message="Starting people search"
+        )
 
-            return _minimal_people_result(result) if guarded() else result
+        try:
+            result = await extractor.search_people(
+                keywords,
+                location,
+                network=network,
+                current_company=current_company,
+                geo_urn=geo_urn,
+                connection_of=connection_of,
+                max_pages=max_pages,
+                tool_timeout=tool_timeout,
+            )
+        except FilterValidationError as e:
+            # Validation messages carry actionable detail; surface
+            # them as ToolError so mask_error_details doesn't reduce
+            # them to "Error calling tool 'search_people'".
+            raise CodedToolError(str(e), ErrorCode.INVALID_ARGUMENT) from e
 
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "search_people")
-        except Exception as e:
-            raise_tool_error(e, "search_people")  # NoReturn
+        await ctx.report_progress(progress=100, total=100, message="Complete")
+
+        return _minimal_people_result(result) if guarded() else result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -261,6 +243,7 @@ def register_person_tools(
         annotations={"destructiveHint": True, "openWorldHint": True},
         tags={"person", "actions"},
     )
+    @tool_errors
     async def connect_with_person(
         linkedin_username: str,
         ctx: Context,
@@ -322,35 +305,26 @@ def register_person_tools(
             ``retry_safe: False`` and no ``note_sent``; check the profile
             before calling again, because a repeat may invite twice.
         """
-        try:
-            linkedin_username = normalize_person_identifier(linkedin_username)
-            if note and (reason := invalid_note_reason(note)):
-                raise InvalidReferenceError(reason)
-            extractor = await get_ready_extractor(ctx, tool_name="connect_with_person")
-            logger.info("Starting connection request")
+        linkedin_username = normalize_person_identifier(linkedin_username)
+        if note and (reason := invalid_note_reason(note)):
+            raise InvalidReferenceError(reason)
+        extractor = await get_ready_extractor(ctx, tool_name="connect_with_person")
+        logger.info("Starting connection request")
 
-            await ctx.report_progress(
-                progress=0,
-                total=100,
-                message="Starting LinkedIn connection flow",
-            )
+        await ctx.report_progress(
+            progress=0,
+            total=100,
+            message="Starting LinkedIn connection flow",
+        )
 
-            result = await extractor.connect_with_person(
-                linkedin_username,
-                note=note,
-            )
+        result = await extractor.connect_with_person(
+            linkedin_username,
+            note=note,
+        )
 
-            await ctx.report_progress(progress=100, total=100, message="Complete")
+        await ctx.report_progress(progress=100, total=100, message="Complete")
 
-            return result
-
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "connect_with_person")
-        except Exception as e:
-            raise_tool_error(e, "connect_with_person")  # NoReturn
+        return result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -358,6 +332,7 @@ def register_person_tools(
         annotations={"readOnlyHint": True, "openWorldHint": True},
         tags={"person", "scraping"},
     )
+    @tool_errors
     async def get_sidebar_profiles(
         linkedin_username: str,
         ctx: Context,
@@ -374,28 +349,19 @@ def register_person_tools(
             Dict with url and sidebar_profiles mapping section key to a list of
             /in/username/ paths. Only sections present on the page are included.
         """
-        try:
-            linkedin_username = normalize_person_identifier(linkedin_username)
-            extractor = await get_ready_extractor(ctx, tool_name="get_sidebar_profiles")
-            logger.info("Reading sidebar")
+        linkedin_username = normalize_person_identifier(linkedin_username)
+        extractor = await get_ready_extractor(ctx, tool_name="get_sidebar_profiles")
+        logger.info("Reading sidebar")
 
-            await ctx.report_progress(
-                progress=0, total=100, message="Extracting sidebar profiles"
-            )
+        await ctx.report_progress(
+            progress=0, total=100, message="Extracting sidebar profiles"
+        )
 
-            result = await extractor.get_sidebar_profiles(linkedin_username)
+        result = await extractor.get_sidebar_profiles(linkedin_username)
 
-            await ctx.report_progress(progress=100, total=100, message="Complete")
+        await ctx.report_progress(progress=100, total=100, message="Complete")
 
-            return result
-
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "get_sidebar_profiles")
-        except Exception as e:
-            raise_tool_error(e, "get_sidebar_profiles")  # NoReturn
+        return result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -403,6 +369,7 @@ def register_person_tools(
         annotations={"readOnlyHint": True, "openWorldHint": True},
         tags={"person", "scraping"},
     )
+    @tool_errors
     async def get_my_profile(
         ctx: Context,
         sections: str | None = None,
@@ -434,28 +401,19 @@ def register_person_tools(
             limit stops the call and places the account on hold.
             Includes unknown_sections when unrecognised names are passed.
         """
-        try:
-            extractor = await get_ready_extractor(ctx, tool_name="get_my_profile")
-            requested, unknown = parse_person_sections(sections)
+        extractor = await get_ready_extractor(ctx, tool_name="get_my_profile")
+        requested, unknown = parse_person_sections(sections)
 
-            logger.info("Scraping own profile (sections=%s)", sections)
+        logger.info("Scraping own profile (sections=%s)", sections)
 
-            cb = MCPContextProgressCallback(ctx)
-            result = await extractor.get_my_profile(
-                sections=requested,
-                callbacks=cb,
-                max_scrolls=max_scrolls,
-            )
+        cb = MCPContextProgressCallback(ctx)
+        result = await extractor.get_my_profile(
+            sections=requested,
+            callbacks=cb,
+            max_scrolls=max_scrolls,
+        )
 
-            if unknown:
-                result["unknown_sections"] = unknown
+        if unknown:
+            result["unknown_sections"] = unknown
 
-            return result
-
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "get_my_profile")
-        except Exception as e:
-            raise_tool_error(e, "get_my_profile")  # NoReturn
+        return result

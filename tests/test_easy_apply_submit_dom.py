@@ -18,23 +18,22 @@ Skipped automatically when chromium is not installed; run locally after
 
 from __future__ import annotations
 
-from typing import Any
-from unittest.mock import AsyncMock, patch
-
 import contextlib
 import json
+from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import anyio
 import pytest
 from patchright.async_api import async_playwright
 
 from linkedin_mcp_server.core.exceptions import InvalidAnswerError
-from linkedin_mcp_server.scraping import job_pages
-from linkedin_mcp_server.scraping.content import PageContentReader
-from linkedin_mcp_server.scraping.job_pages import EasyApplySubmitRead, JobPageReader
-from linkedin_mcp_server.scraping.navigation import PageNavigator
-from linkedin_mcp_server.scraping.session import ScrapingSession
-from linkedin_mcp_server.scraping.text import JOB_APPLY_EN_US
+from linkedin_mcp_server.linkedin import job_pages
+from linkedin_mcp_server.linkedin.content import PageContentReader
+from linkedin_mcp_server.linkedin.job_pages import EasyApplySubmitRead, JobPageReader
+from linkedin_mcp_server.linkedin.navigation import PageNavigator
+from linkedin_mcp_server.linkedin.session import PageSession
+from linkedin_mcp_server.linkedin.text import JOB_APPLY_EN_US
 
 #: CI uses ``--dist loadgroup``. Keep every test that launches Chromium on one
 #: worker so browser startups cannot compete with the DOM cases' wall-clock
@@ -474,7 +473,7 @@ async def answer(
             pick_answer,
         )
     )
-    session = ScrapingSession(page)
+    session = PageSession(page)
     reader = JobPageReader(session, PageNavigator(session), PageContentReader(session))
     bound = (
         anyio.fail_after(deadline) if deadline is not None else contextlib.nullcontext()
@@ -738,7 +737,7 @@ async def test_a_line_in_the_description_is_not_the_postings_state(dom_page, res
             "<p>Build agents.</p>", "<p>Application submitted</p><p>Build agents.</p>"
         )
     )
-    session = ScrapingSession(dom_page)
+    session = PageSession(dom_page)
     reader = JobPageReader(session, PageNavigator(session), PageContentReader(session))
     with patch.object(reader._navigator, "_navigate_to_page", new_callable=AsyncMock):
         result = await reader.submit_easy_apply(

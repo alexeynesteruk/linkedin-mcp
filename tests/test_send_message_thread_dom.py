@@ -23,10 +23,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from patchright.async_api import async_playwright
 
-from linkedin_mcp_server.scraping import message_sender as message_sender_module
-from linkedin_mcp_server.scraping.message_sender import MessageSender
-from linkedin_mcp_server.scraping.navigation import PageNavigator
-from linkedin_mcp_server.scraping.session import ScrapingSession
+from linkedin_mcp_server.linkedin import message_sender as message_sender_module
+from linkedin_mcp_server.linkedin.message_sender import MessageSender
+from linkedin_mcp_server.linkedin.navigation import PageNavigator
+from linkedin_mcp_server.linkedin.session import PageSession
 
 pytestmark = [
     pytest.mark.browser_dom,
@@ -45,7 +45,7 @@ EARLIER_TEXT = "Would you be open to a new role?"
 
 
 def _sender(page) -> MessageSender:
-    session = ScrapingSession(page)
+    session = PageSession(page)
     return MessageSender(session, PageNavigator(session))
 
 
@@ -398,7 +398,7 @@ class TestThreadReplyTargetDom:
     async def test_owner_is_pinned_only_on_its_own_thread_route(
         self, dom_page, foreign_route
     ):
-        target = message_sender_module._thread_message_target(THREAD_ID)
+        target = message_sender_module._thread_target(THREAD_ID)
         sender = _sender(dom_page)
 
         await dom_page.goto(foreign_route)

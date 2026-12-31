@@ -6,22 +6,23 @@ import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
+import linkedin_mcp_server.drivers.browser as browser_module
 from linkedin_mcp_server.config.schema import AppConfig
 from linkedin_mcp_server.core.exceptions import (
     AccountRestrictedError,
-    AuthenticationError,
     NetworkError,
+    OffLinkedInLandingError,
     ProxyConnectionError,
 )
-from linkedin_mcp_server.exceptions import BrowserShutdownUnconfirmedError
 from linkedin_mcp_server.drivers.browser import (
     _feed_auth_succeeds,
     get_or_create_browser,
     reset_browser_for_testing,
     validate_imported_cookies,
 )
-import linkedin_mcp_server.drivers.browser as browser_module
+from linkedin_mcp_server.exceptions import BrowserShutdownUnconfirmedError
 from linkedin_mcp_server.session_state import (
     portable_cookie_path,
     runtime_profile_dir,
@@ -61,6 +62,7 @@ def _make_mock_browser() -> MagicMock:
     locator.count = AsyncMock(return_value=0)
     browser.page.locator = MagicMock(return_value=locator)
     browser.import_cookies = AsyncMock(return_value=False)
+    # A store that still holds the session, so startup must not import over it.
     browser.context.cookies = AsyncMock(
         return_value=[{"name": "li_at", "value": "present", "domain": ".linkedin.com"}]
     )
@@ -164,7 +166,12 @@ async def test_same_runtime_uses_source_profile(tmp_path):
 
 @pytest.mark.asyncio
 async def test_same_runtime_restores_a_store_that_opened_empty(tmp_path):
-    """The portable file is loaded before anything navigates."""
+    """The portable file is loaded before anything navigates.
+
+    A hot cookie-store journal rolls back on the next open. The jar is then
+    empty while ``cookies.json`` still holds the session, and the first
+    navigation is what would be exported back over that file.
+    """
     profile_dir = _write_source_state(tmp_path, runtime_id="windows-amd64-host")
     source_browser = _make_mock_browser()
     order: list[str] = []
@@ -1129,7 +1136,6 @@ class TestProxyLaunchOptions:
         # --force- variant. Passing one covers half the browser ladder.
         assert "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" in args
 
-    @pytest.mark.usefixtures("host_runtime")
     def test_no_proxy_leaves_webrtc_alone(self):
         """With a direct connection there is no bypass to prevent.
 
@@ -1257,35 +1263,25 @@ class TestProxyFailureIsNotAnAuthFailure:
             assert await _feed_auth_succeeds(browser) is False
 
 
-class TestUnreachableLinkedInKeepsTheSession:
-    """No network is not a dead session (fork 7fba0ad, upstream issue #521).
+class TestASlowFeedKeepsTheSession:
+    """A feed that times out signed in is not a dead session (#1582)."""
 
-    The feed check runs on every browser start, including the first call after
-    each idle close, so a Mac waking from sleep or a VPN reconnecting meets it
-    first. Reported as an invalid session, the recovery moves the stored
-    profile aside and asks for a login over a network that is merely down.
-    """
-
-    @pytest.mark.parametrize(
-        "code",
-        [
-            "net::ERR_INTERNET_DISCONNECTED",
-            "net::ERR_NAME_NOT_RESOLVED",
-            "net::ERR_NETWORK_CHANGED",
-            "net::ERR_NETWORK_IO_SUSPENDED",
-        ],
-    )
-    @pytest.mark.asyncio
-    async def test_an_unreachable_linkedin_raises_a_network_error(
-        self, monkeypatch, code
-    ):
-        monkeypatch.setattr(
-            "linkedin_mcp_server.config.get_config", browser_module.get_config
-        )
+    @staticmethod
+    def _timing_out_on(url: str) -> MagicMock:
         browser = _make_mock_browser()
-        browser.page.goto = AsyncMock(
-            side_effect=Exception(f"Page.goto: {code} at https://www.linkedin.com/")
-        )
+
+        async def time_out(*_args, **_kwargs):
+            browser.page.url = url
+            raise PlaywrightTimeoutError(
+                "Page.goto: Timeout 30000ms exceeded after the request was sent."
+            )
+
+        browser.page.goto = AsyncMock(side_effect=time_out)
+        return browser
+
+    @pytest.mark.asyncio
+    async def test_a_timeout_on_the_feed_keeps_the_session(self):
+        browser = self._timing_out_on("https://www.linkedin.com/feed/")
 
         with (
             patch(
@@ -1293,70 +1289,47 @@ class TestUnreachableLinkedInKeepsTheSession:
                 new_callable=AsyncMock,
                 return_value=False,
             ),
-            pytest.raises(NetworkError, match=code) as excinfo,
+            pytest.raises(NetworkError, match="session was not changed"),
         ):
             await _feed_auth_succeeds(browser)
-        assert not isinstance(excinfo.value, ProxyConnectionError)
 
     @pytest.mark.asyncio
-    async def test_a_barrier_still_outranks_the_network_error(self, monkeypatch):
-        # A redirect to /login that merely missed its load event is evidence
-        # about the session, whatever the navigation error said.
-        monkeypatch.setattr(
-            "linkedin_mcp_server.config.get_config", browser_module.get_config
-        )
-        browser = _make_mock_browser()
-        browser.page.goto = AsyncMock(side_effect=Exception("net::ERR_NETWORK_CHANGED"))
+    async def test_a_timeout_on_the_retry_after_remember_me_keeps_the_session(self):
+        browser = self._timing_out_on("https://www.linkedin.com/feed/")
+        time_out = browser.page.goto.side_effect
+        loads = [None]
+
+        async def load_once_then_time_out(*args, **kwargs):
+            if loads:
+                return loads.pop()
+            return await time_out(*args, **kwargs)
+
+        browser.page.goto = AsyncMock(side_effect=load_once_then_time_out)
 
         with (
             patch(
                 "linkedin_mcp_server.drivers.browser.resolve_remember_me_prompt",
                 new_callable=AsyncMock,
-                return_value=False,
+                side_effect=[True, False],
             ),
-            patch(
-                "linkedin_mcp_server.drivers.browser.detect_auth_barrier_quick",
-                new_callable=AsyncMock,
-                return_value="login page",
-            ),
+            pytest.raises(NetworkError, match="session was not changed"),
+        ):
+            await _feed_auth_succeeds(browser)
+
+        assert browser.page.goto.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_timeout_after_a_login_redirect_still_fails_the_session(self):
+        browser = self._timing_out_on(
+            "https://www.linkedin.com/login?session_redirect=%2Ffeed%2F"
+        )
+
+        with patch(
+            "linkedin_mcp_server.drivers.browser.resolve_remember_me_prompt",
+            new_callable=AsyncMock,
+            return_value=False,
         ):
             assert await _feed_auth_succeeds(browser) is False
-
-    @pytest.mark.asyncio
-    async def test_startup_offline_keeps_the_source_profile(self, tmp_path):
-        profile_dir = _write_source_state(tmp_path, runtime_id="macos-arm64-host")
-        source_browser = _make_mock_browser()
-        source_browser.page.goto = AsyncMock(
-            side_effect=Exception("net::ERR_INTERNET_DISCONNECTED")
-        )
-
-        with (
-            patch(
-                "linkedin_mcp_server.drivers.browser.get_runtime_id",
-                return_value="macos-arm64-host",
-            ),
-            patch(
-                "linkedin_mcp_server.drivers.browser.BrowserManager",
-                return_value=source_browser,
-            ),
-            patch(
-                "linkedin_mcp_server.drivers.browser.resolve_remember_me_prompt",
-                new_callable=AsyncMock,
-                return_value=False,
-            ),
-            patch(
-                "linkedin_mcp_server.drivers.browser.detect_auth_barrier_quick",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-            pytest.raises(NetworkError) as excinfo,
-        ):
-            await get_or_create_browser()
-
-        assert not isinstance(excinfo.value, AuthenticationError)
-        source_browser.close.assert_awaited()
-        assert source_state_path(profile_dir).exists()
-        assert (profile_dir / "Default" / "Cookies").exists()
 
 
 class TestAmbiguousProxyFailureKeepsTheSession:
@@ -1393,7 +1366,6 @@ class TestAmbiguousProxyFailureKeepsTheSession:
     async def test_the_same_timeout_without_a_proxy_keeps_the_session(
         self, monkeypatch
     ):
-        # A timeout with no auth barrier is not evidence the session is dead.
         monkeypatch.setattr(
             "linkedin_mcp_server.config.get_config", browser_module.get_config
         )
@@ -1402,15 +1374,13 @@ class TestAmbiguousProxyFailureKeepsTheSession:
             side_effect=Exception("Page.goto: Timeout 30000ms exceeded.")
         )
 
-        with (
-            patch(
-                "linkedin_mcp_server.drivers.browser.resolve_remember_me_prompt",
-                new_callable=AsyncMock,
-                return_value=False,
-            ),
-            pytest.raises(NetworkError, match="did not finish loading"),
+        with patch(
+            "linkedin_mcp_server.drivers.browser.resolve_remember_me_prompt",
+            new_callable=AsyncMock,
+            return_value=False,
         ):
-            await _feed_auth_succeeds(browser)
+            with pytest.raises(NetworkError, match="session was not changed"):
+                await _feed_auth_succeeds(browser)
 
     @pytest.mark.asyncio
     async def test_an_auth_barrier_under_a_proxy_still_reports_false(self, monkeypatch):
@@ -1525,6 +1495,236 @@ class TestFeedFailureDoesNotLeakCredentials:
         assert "acctzone9" not in caplog.text
 
 
+class TestTheFeedCheckNeedsLinkedInsPage:
+    """The feed check gives a verdict only about a page LinkedIn served.
+
+    A False here makes the caller retire the profile and open a login, and a
+    True accepts the page as signed in, so a page LinkedIn did not serve has to
+    raise instead, however late it arrived: the session says nothing about the
+    network in front of it.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "landing",
+        [
+            "https://portal.invalid/interstitial",
+            # Every title and route a LinkedIn sign-in has, on someone else's host.
+            "https://portal.invalid/login",
+            "https://linkedin.com.filter.example/feed/",
+            "about:blank",
+        ],
+    )
+    async def test_a_landing_off_linkedin_raises_instead_of_failing_auth(
+        self, landing: str
+    ):
+        browser = _make_mock_browser()
+        browser.page.url = landing
+        browser.page.title = AsyncMock(return_value="LinkedIn Login")
+
+        with (
+            patch(
+                "linkedin_mcp_server.drivers.browser.resolve_remember_me_prompt",
+                new_callable=AsyncMock,
+                return_value=True,
+            ) as remember_me,
+            pytest.raises(OffLinkedInLandingError),
+        ):
+            await _feed_auth_succeeds(browser)
+
+        remember_me.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_refusal_survives_the_remember_me_retry(self):
+        # The retry runs inside the try whose handler answers False, so its
+        # refusal would otherwise become an auth failure there.
+        browser = _make_mock_browser()
+
+        async def land_on_the_portal(*_args, **_kwargs) -> bool:
+            browser.page.url = "https://portal.invalid/interstitial"
+            return True
+
+        with (
+            patch(
+                "linkedin_mcp_server.drivers.browser.resolve_remember_me_prompt",
+                new_callable=AsyncMock,
+                side_effect=land_on_the_portal,
+            ),
+            pytest.raises(OffLinkedInLandingError),
+        ):
+            await _feed_auth_succeeds(browser)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "landing",
+        [
+            "https://www.linkedin.com/feed/",
+            "https://de.linkedin.com/feed/",
+            # Not the feed, but LinkedIn's, and without a barrier. A route on
+            # LinkedIn's own host says nothing about the session expiring, and
+            # False here retires the profile.
+            "https://www.linkedin.com/",
+            "https://www.linkedin.com/in/testuser/",
+            "https://www.linkedin.com/mynetwork/",
+            "https://www.linkedin.com/start/",
+        ],
+    )
+    async def test_a_linkedin_landing_without_a_barrier_keeps_the_session(
+        self, landing: str
+    ):
+        browser = _make_mock_browser()
+        browser.page.url = landing
+
+        with patch(
+            "linkedin_mcp_server.drivers.browser.resolve_remember_me_prompt",
+            new_callable=AsyncMock,
+            return_value=False,
+        ):
+            assert await _feed_auth_succeeds(browser) is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("landing", "barrier"),
+        [
+            ("https://portal.invalid/interstitial", None),
+            ("https://portal.invalid/feed/", None),
+            ("https://portal.invalid/login", "login title: linkedin login"),
+        ],
+        ids=["would-fail", "would-pass", "barrier-before-redirect"],
+    )
+    async def test_a_redirect_during_the_awaited_checks_still_raises(
+        self, landing: str, barrier: str | None
+    ):
+        """The feed was LinkedIn's on arrival and a portal's by the verdict.
+
+        Whichever verdict the checks reached, False would retire the session
+        and True would accept the portal's page as signed in.
+        """
+        browser = _make_mock_browser()
+
+        async def redirect_while_checking(_page):
+            browser.page.url = landing
+            return barrier
+
+        with (
+            patch(
+                "linkedin_mcp_server.drivers.browser.resolve_remember_me_prompt",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+            patch(
+                "linkedin_mcp_server.drivers.browser.detect_auth_barrier_quick",
+                side_effect=redirect_while_checking,
+            ),
+            pytest.raises(OffLinkedInLandingError, match="portal.invalid"),
+        ):
+            await _feed_auth_succeeds(browser)
+
+    @pytest.mark.asyncio
+    async def test_a_redirect_during_the_remember_me_wait_still_raises(self):
+        browser = _make_mock_browser()
+
+        async def redirect_while_waiting(*_args, **_kwargs) -> bool:
+            browser.page.url = "https://portal.invalid/interstitial"
+            return False
+
+        with (
+            patch(
+                "linkedin_mcp_server.drivers.browser.resolve_remember_me_prompt",
+                side_effect=redirect_while_waiting,
+            ),
+            pytest.raises(OffLinkedInLandingError, match="portal.invalid"),
+        ):
+            await _feed_auth_succeeds(browser)
+
+    @pytest.mark.asyncio
+    async def test_a_timed_out_navigation_onto_a_portal_raises(self):
+        """No proxy, so without the refusal this was False and a retired session."""
+        browser = _make_mock_browser()
+
+        async def commit_the_portal_then_time_out(*_args, **_kwargs):
+            browser.page.url = "https://portal.invalid/interstitial"
+            raise Exception("Page.goto: Timeout 30000ms exceeded.")
+
+        browser.page.goto = AsyncMock(side_effect=commit_the_portal_then_time_out)
+
+        with (
+            patch(
+                "linkedin_mcp_server.drivers.browser.resolve_remember_me_prompt",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+            pytest.raises(OffLinkedInLandingError, match="portal.invalid"),
+        ):
+            await _feed_auth_succeeds(browser)
+
+    @pytest.mark.asyncio
+    async def test_a_redirect_during_the_error_path_checks_still_raises(self):
+        browser = _make_mock_browser()
+        browser.page.goto = AsyncMock(
+            side_effect=Exception("Page.goto: Timeout 30000ms exceeded.")
+        )
+
+        async def redirect_while_checking(_page):
+            browser.page.url = "https://portal.invalid/login"
+            return "login title: linkedin login"
+
+        with (
+            patch(
+                "linkedin_mcp_server.drivers.browser.resolve_remember_me_prompt",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+            patch(
+                "linkedin_mcp_server.drivers.browser.detect_auth_barrier_quick",
+                side_effect=redirect_while_checking,
+            ),
+            pytest.raises(OffLinkedInLandingError, match="portal.invalid"),
+        ):
+            await _feed_auth_succeeds(browser)
+
+    @pytest.mark.asyncio
+    async def test_a_dns_failure_keeps_the_session(self):
+        """The browser's own error page is the failure, not a landing."""
+        browser = _make_mock_browser()
+
+        async def fail_to_resolve(*_args, **_kwargs):
+            browser.page.url = "chrome-error://chromewebdata/"
+            raise Exception("net::ERR_NAME_NOT_RESOLVED")
+
+        browser.page.goto = AsyncMock(side_effect=fail_to_resolve)
+
+        with patch(
+            "linkedin_mcp_server.drivers.browser.resolve_remember_me_prompt",
+            new_callable=AsyncMock,
+            return_value=False,
+        ):
+            with pytest.raises(NetworkError, match="ERR_NAME_NOT_RESOLVED"):
+                await _feed_auth_succeeds(browser)
+
+    @pytest.mark.asyncio
+    async def test_startup_keeps_the_session_behind_a_portal(self, tmp_path):
+        """The startup check reports the portal, not a stored profile gone bad."""
+        _write_source_state(tmp_path, runtime_id="macos-arm64-host")
+        source_browser = _make_mock_browser()
+        source_browser.page.url = "https://portal.invalid/interstitial"
+
+        with (
+            patch(
+                "linkedin_mcp_server.drivers.browser.get_runtime_id",
+                return_value="macos-arm64-host",
+            ),
+            patch(
+                "linkedin_mcp_server.drivers.browser.BrowserManager",
+                return_value=source_browser,
+            ),
+            pytest.raises(OffLinkedInLandingError, match="portal.invalid"),
+        ):
+            await get_or_create_browser()
+
+        source_browser.close.assert_awaited()
+
+
 class TestTheCookieExportCannotStrandTheProfile:
     """Closing runs the export first, and it used to be able to hang there.
 
@@ -1559,3 +1759,25 @@ class TestTheCookieExportCannotStrandTheProfile:
         # on to the teardown, which is the part that must not be skipped.
         assert exported is False
         assert took < 2, f"the export was still unbounded ({took:.1f}s)"
+
+
+async def test_guarded_feed_checks_a_warning_before_returning_the_browser(monkeypatch):
+    from linkedin_mcp_server.core.exceptions import RateLimitError
+
+    browser = _make_mock_browser()
+    browser.page.url = "https://www.linkedin.com/feed/"
+    monkeypatch.setattr(browser_module.account_safety, "guarded", lambda: True)
+    monkeypatch.setattr(
+        browser_module, "detect_auth_barrier_quick", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        browser_module, "resolve_remember_me_prompt", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        browser_module,
+        "detect_rate_limit",
+        AsyncMock(side_effect=RateLimitError("hold")),
+    )
+    with pytest.raises(RateLimitError, match="hold"):
+        await _feed_auth_succeeds(browser)
+    browser.page.goto.assert_awaited_once()

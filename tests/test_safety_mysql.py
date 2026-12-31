@@ -1,15 +1,16 @@
 """MySQL account admission. Real database tests require a dedicated loopback fixture."""
 
-from concurrent.futures import ThreadPoolExecutor
 import os
-from pathlib import Path
 import ssl
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pymysql
 import pytest
 
-from linkedin_mcp_server import account_safety as safety, safety_mysql
+from linkedin_mcp_server import account_safety as safety
+from linkedin_mcp_server import safety_mysql
 
 URL = "mysql://mcp_linkedin_app:s%40mple%2F%21@127.0.0.1:3307/mcp_linkedin"
 

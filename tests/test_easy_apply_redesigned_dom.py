@@ -17,27 +17,26 @@ Skipped automatically when chromium is not installed; run locally after
 
 from __future__ import annotations
 
-from typing import Any
-from unittest.mock import AsyncMock, patch
-
 import asyncio
 import json
+from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import anyio
 import pytest
 from patchright.async_api import async_playwright
 
 from linkedin_mcp_server.core.exceptions import InvalidAnswerError
-from linkedin_mcp_server.scraping import job_pages
-from linkedin_mcp_server.scraping.content import PageContentReader
-from linkedin_mcp_server.scraping.job_pages import (
+from linkedin_mcp_server.linkedin import job_pages
+from linkedin_mcp_server.linkedin.content import PageContentReader
+from linkedin_mcp_server.linkedin.job_pages import (
     EasyApplyFormRead,
     EasyApplySubmitRead,
     JobPageReader,
 )
-from linkedin_mcp_server.scraping.navigation import PageNavigator
-from linkedin_mcp_server.scraping.session import ScrapingSession
-from linkedin_mcp_server.scraping.text import JOB_APPLY_EN_US
+from linkedin_mcp_server.linkedin.navigation import PageNavigator
+from linkedin_mcp_server.linkedin.session import PageSession
+from linkedin_mcp_server.linkedin.text import JOB_APPLY_EN_US
 
 #: CI uses ``--dist loadgroup``. Keep every test that launches Chromium on one
 #: worker so browser startups cannot compete with the DOM cases' wall-clock
@@ -460,7 +459,7 @@ def _short_waits(monkeypatch):
 async def reader_for(page, html: str) -> JobPageReader:
     await page.goto(JOB_URL)
     await page.set_content(html)
-    session = ScrapingSession(page)
+    session = PageSession(page)
     return JobPageReader(session, PageNavigator(session), PageContentReader(session))
 
 

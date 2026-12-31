@@ -2,8 +2,8 @@
 # CDP attach entrypoint. No Xvfb and no Chromium: agent-chrome is already running.
 set -eu
 
-if [ -z "${LINKEDIN_HTTP_TOKEN:-}" ]; then
-  echo "LINKEDIN_HTTP_TOKEN is required for HTTP transport" >&2
+if [ -z "${LINKEDIN_MCP_HTTP_TOKEN:-${LINKEDIN_HTTP_TOKEN:-}}" ]; then
+  echo "LINKEDIN_HTTP_TOKEN is required for HTTP transport (or use LINKEDIN_MCP_HTTP_TOKEN)" >&2
   exit 1
 fi
 

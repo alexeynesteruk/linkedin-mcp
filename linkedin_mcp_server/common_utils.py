@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
-import re
-import tempfile
 
 _PRIVATE_DIR_MODE = 0o700
 

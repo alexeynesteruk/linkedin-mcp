@@ -18,19 +18,18 @@ Skipped automatically when chromium is not installed; run locally after
 from __future__ import annotations
 
 import asyncio
-
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from patchright.async_api import async_playwright
 
-from linkedin_mcp_server.core.exceptions import LinkedInScraperException
-from linkedin_mcp_server.scraping import job_pages
-from linkedin_mcp_server.scraping.content import PageContentReader
-from linkedin_mcp_server.scraping.job_pages import JobPageReader
-from linkedin_mcp_server.scraping.navigation import PageNavigator
-from linkedin_mcp_server.scraping.session import ScrapingSession
-from linkedin_mcp_server.scraping.text import JOB_SAVE_EN_US
+from linkedin_mcp_server.core.exceptions import LinkedInOperationError
+from linkedin_mcp_server.linkedin import job_pages
+from linkedin_mcp_server.linkedin.content import PageContentReader
+from linkedin_mcp_server.linkedin.job_pages import JobPageReader
+from linkedin_mcp_server.linkedin.navigation import PageNavigator
+from linkedin_mcp_server.linkedin.session import PageSession
+from linkedin_mcp_server.linkedin.text import JOB_SAVE_EN_US
 
 pytestmark = [
     pytest.mark.browser_dom,
@@ -107,7 +106,7 @@ def _short_waits(monkeypatch):
 
 
 def _reader(page) -> JobPageReader:
-    session = ScrapingSession(page)
+    session = PageSession(page)
     return JobPageReader(session, PageNavigator(session), PageContentReader(session))
 
 
@@ -254,5 +253,5 @@ async def test_a_navigation_off_the_posting_is_an_error(dom_page):
     await dom_page.set_content(posting(control()))
     reader = _reader(dom_page)
     with stubbed_navigation(reader):
-        with pytest.raises(LinkedInScraperException, match="ended on"):
+        with pytest.raises(LinkedInOperationError, match="ended on"):
             await reader.read_save_control("111", JOB_SAVE_EN_US)

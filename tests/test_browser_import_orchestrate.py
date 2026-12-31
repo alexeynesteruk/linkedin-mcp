@@ -26,7 +26,6 @@ from linkedin_mcp_server.session_state import (
     source_state_path,
 )
 
-
 _PLACEHOLDER = Path("/nonexistent")
 
 

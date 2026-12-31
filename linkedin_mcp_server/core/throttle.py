@@ -1,8 +1,20 @@
 """What LinkedIn answered with, kept for the length of one tool call.
 
-Diagnostics belong to one call. A separate persistent account hold applies
-to every LinkedIn refusal, including responses received between calls. The
-listener reads only the status, URL, Retry-After and cf-mitigated headers, never response bodies.
+A call that fails on something `raise_tool_error` does not classify reaches the
+client as "Error calling tool", because the server masks unclassified errors.
+When LinkedIn refused some of the requests the page made during that call, the
+failure is most likely throttling, but nothing read a response status, so the
+client was told nothing and the failure read as a parser bug.
+
+So every response's status is recorded by a listener installed on the page at
+browser start, and cleared as each tool call starts. The record is evidence
+only: it raises nothing and retries nothing, and a call that succeeds is
+untouched by it. `raise_tool_error` appends it to a failure that happened
+anyway. Classifying a refused navigation as a rate limit is a separate
+question, and is left to the navigation code.
+
+Only the status, the URL and a numeric ``Retry-After`` are read. No body is
+read and nothing is sent.
 
 Global rather than per-page, like the browser it observes: one process drives
 one shared page, and `raise_tool_error` is reached through call paths that
@@ -76,7 +88,13 @@ def unwatch_responses(page: Any) -> None:
     """
     page.remove_listener("request", _note_request)
     page.remove_listener("response", _record)
+    # A replaced tab may still receive a late refusal before close finishes.
     _watched.discard(page)
+    page.on("response", _retired_response)
+
+
+def _retired_response(response: Any) -> None:
+    _record(response, retired=True)
 
 
 # Whether the running task is a call that owns the browser. The record
@@ -158,7 +176,7 @@ def _retry_after(response: Any) -> int | None:
     """
     try:
         raw = response.headers.get("retry-after")
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     if not raw:
         return None
@@ -188,7 +206,7 @@ def _sent_before_this_call(response: Any) -> bool:
     return sent is not None and sent != _call
 
 
-def _record(response: Any) -> None:
+def _record(response: Any, *, retired: bool = False) -> None:
     """Note one response. Registered on the page; never raises into Playwright."""
     global _count, _latest
 
@@ -209,7 +227,7 @@ def _record(response: Any) -> None:
             return
         wait = _retry_after(response)
         report_refusal(wait or 0)
-        if _sent_before_this_call(response):
+        if retired or _sent_before_this_call(response):
             return
         hit = ThrottleHit(status=status, url=url, retry_after=wait)
     except Exception:

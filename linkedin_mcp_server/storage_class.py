@@ -254,7 +254,7 @@ def _absolute(value: str) -> Path | None:
 def _known_folder(csidl: int) -> str | None:  # pragma: no cover - Windows only
     """Ask Windows for one of the current account's folders, or None.
 
-    The same call ``daemon_descriptor._account_home`` makes, for a different
+    The same call ``daemon.descriptor._account_home`` makes, for a different
     folder. None on any failure: the caller decides what not knowing means.
     """
     if sys.platform != "win32":
@@ -369,13 +369,13 @@ def _filesystem_class(existing: Path, platform: str) -> Classification:
     if platform.startswith("linux"):
         try:
             mounts = parse_mountinfo(_read_mountinfo())
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             return _reader_failed("reading /proc/self/mountinfo", exc)
         return linux_class(existing, mounts)
     if platform == "darwin":
         try:
             raw_name, flags = _darwin_statfs(existing)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             return _reader_failed("macOS statfs probe", exc)
         name = darwin_fstypename(raw_name)
         if name is None:
@@ -422,7 +422,6 @@ def parse_mountinfo(text: str) -> list[Mount]:
     parent's filesystem.
     """
     mounts: list[Mount] = []
-    # Linux separates records with LF. Other line separators can occur in paths.
     for line in text.split("\n"):
         if not line.strip():
             continue
@@ -614,7 +613,7 @@ def windows_cloud_marker(
 def _windows_class(existing: Path) -> Classification:
     try:
         marker = windows_cloud_marker(existing, lambda candidate: os.lstat(candidate))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return _reader_failed("reading Windows file attributes", exc)
     if marker is not None:
         return Classification(StorageClass.SYNCED, f"inside {marker}")
@@ -626,7 +625,7 @@ def _windows_class(existing: Path) -> Classification:
             if drive_type in (_DRIVE_FIXED, _DRIVE_RAMDISK)
             else None
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return _reader_failed("Windows volume query", exc)
     return windows_volume_class(drive_type, filesystem)
 

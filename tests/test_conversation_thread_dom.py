@@ -14,18 +14,17 @@ Skipped automatically when chromium is not installed; run locally after
 
 from __future__ import annotations
 
-from typing import Any
-
 import time
+from typing import Any
 
 import pytest
 from patchright.async_api import Page, async_playwright
 
-from linkedin_mcp_server.scraping.content import PageContentReader
-from linkedin_mcp_server.scraping.conversations import ConversationReader
-from linkedin_mcp_server.scraping.navigation import PageNavigator
-from linkedin_mcp_server.scraping.profile_page import ProfilePageReader
-from linkedin_mcp_server.scraping.session import ScrapingSession
+from linkedin_mcp_server.linkedin.content import PageContentReader
+from linkedin_mcp_server.linkedin.conversations import ConversationReader
+from linkedin_mcp_server.linkedin.navigation import PageNavigator
+from linkedin_mcp_server.linkedin.profile_page import ProfilePageReader
+from linkedin_mcp_server.linkedin.session import PageSession
 
 pytestmark = [
     pytest.mark.browser_dom,
@@ -76,7 +75,7 @@ async def _no_message_target() -> Any:
 
 
 def _reader(page: Page) -> ConversationReader:
-    session = ScrapingSession(page)
+    session = PageSession(page)
     return ConversationReader(
         session,
         PageNavigator(session),

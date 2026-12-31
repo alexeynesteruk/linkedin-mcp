@@ -3,13 +3,12 @@
 import asyncio
 import logging
 import re
+from collections.abc import Callable
 from urllib.parse import urlparse
 
-from patchright.async_api import (
-    Error as PlaywrightError,
-    Page,
-    TimeoutError as PlaywrightTimeoutError,
-)
+from patchright.async_api import Error as PlaywrightError
+from patchright.async_api import Page
+from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from linkedin_mcp_server.account_safety import stop_on_warning
 
@@ -158,88 +157,18 @@ async def _detect_auth_barrier(
     if _is_auth_blocker_url(page.url):
         return f"auth blocker URL: {page.url}"
 
-    if type(page).__module__.startswith("patchright."):
-        # One evaluation on a real browser page, so the title, the picker and
-        # the body text belong to the document whose address comes back with them.
-        try:
-            snapshot = await page.evaluate(
-                _AUTH_SNAPSHOT_JS,
-                {
-                    "picker": _REMEMBER_ME_CONTAINER_SELECTOR,
-                    "includeBody": include_body_text,
-                },
-            )
-        except PlaywrightTimeoutError:
-            logger.warning(
-                "Timeout checking auth barrier on %s — continuing without barrier detection",
-                page.url,
-            )
-            return None
-        except Exception:
-            logger.debug("Could not read the page for auth barriers", exc_info=True)
-            return None
-        if not isinstance(snapshot, dict):
-            return None
-        address = snapshot.get("href")
-        if not is_linkedin_landing(address):
-            return None
-        _raise_if_account_restricted(address)
-        if _is_auth_blocker_url(address):
-            return f"auth blocker URL: {address}"
-
-        raw_title = snapshot.get("title")
-        title = raw_title.strip().lower() if isinstance(raw_title, str) else ""
-        if any(pattern in title for pattern in _LOGIN_TITLE_PATTERNS):
-            return f"login title: {title}"
-        if snapshot.get("picker") is True:
-            return f"account picker: {_REMEMBER_ME_CONTAINER_SELECTOR}"
-        if not include_body_text:
-            return None
-        body_text = snapshot.get("body")
-        if not isinstance(body_text, str):
-            body_text = ""
-        normalized = re.sub(r"\s+", " ", body_text).strip().lower()
-        for marker_group in _AUTH_BARRIER_TEXT_MARKERS:
-            if all(marker in normalized for marker in marker_group):
-                return f"auth barrier text: {' + '.join(marker_group)}"
-        return None
-
+    # One evaluation, so the title, the picker and the body text are all the
+    # document's whose address comes back with them. Read one at a time, a
+    # redirect landing between the address check and a later read paired
+    # LinkedIn's address with a portal's title.
     try:
-        try:
-            title = (await page.title()).strip().lower()
-        except Exception:
-            title = ""
-        if not is_linkedin_landing(page.url):
-            return None
-        if any(pattern in title for pattern in _LOGIN_TITLE_PATTERNS):
-            return f"login title: {title}"
-
-        try:
-            if await page.locator(_REMEMBER_ME_CONTAINER_SELECTOR).count() > 0:
-                if not is_linkedin_landing(page.url):
-                    return None
-                return f"account picker: {_REMEMBER_ME_CONTAINER_SELECTOR}"
-        except Exception:
-            logger.debug("Could not count remember-me containers", exc_info=True)
-
-        if not include_body_text:
-            return None
-
-        try:
-            body_text = await page.evaluate("() => document.body?.innerText || ''")
-        except Exception:
-            body_text = ""
-        if not is_linkedin_landing(page.url):
-            return None
-        if not isinstance(body_text, str):
-            body_text = ""
-
-        normalized = re.sub(r"\s+", " ", body_text).strip().lower()
-        for marker_group in _AUTH_BARRIER_TEXT_MARKERS:
-            if all(marker in normalized for marker in marker_group):
-                return f"auth barrier text: {' + '.join(marker_group)}"
-
-        return None
+        snapshot = await page.evaluate(
+            _AUTH_SNAPSHOT_JS,
+            {
+                "picker": _REMEMBER_ME_CONTAINER_SELECTOR,
+                "includeBody": include_body_text,
+            },
+        )
     except PlaywrightTimeoutError:
         logger.warning(
             "Timeout checking auth barrier on %s — continuing without barrier detection",
@@ -247,8 +176,50 @@ async def _detect_auth_barrier(
         )
         return None
     except Exception:
-        logger.error("Unexpected error checking auth barrier", exc_info=True)
+        # Also a document replaced mid-read, which leaves nothing to judge.
+        logger.debug("Could not read the page for auth barriers", exc_info=True)
         return None
+    if not isinstance(snapshot, dict):
+        return None
+    address = snapshot.get("href")
+    if not is_linkedin_landing(address):
+        return None
+    _raise_if_account_restricted(address)
+    if _is_auth_blocker_url(address):
+        return f"auth blocker URL: {address}"
+
+    title = snapshot.get("title")
+    title = title.strip().lower() if isinstance(title, str) else ""
+    if any(pattern in title for pattern in _LOGIN_TITLE_PATTERNS):
+        return f"login title: {title}"
+
+    # An id, so it says the same thing in every interface language, which
+    # the picker's own words do not. The rest of the codebase already reads
+    # this container as the picker; here it is the only signal that
+    # survives a locale change, because the URL of an in-place picker is
+    # the page that was asked for and its title is that page's title.
+    #
+    # Ahead of the quick check's exit, and not behind it, because the two
+    # signals it does read are exactly the two this page defeats. The
+    # quick check runs after every navigation, so a picker served in a
+    # locale the table below does not cover reached every reading tool
+    # as page text. It costs one selector lookup inside the same read,
+    # where the body text is what the quick check exists to skip.
+    if snapshot.get("picker") is True:
+        return f"account picker: {_REMEMBER_ME_CONTAINER_SELECTOR}"
+
+    if not include_body_text:
+        return None
+
+    body_text = snapshot.get("body")
+    if not isinstance(body_text, str):
+        body_text = ""
+    normalized = re.sub(r"\s+", " ", body_text).strip().lower()
+    for marker_group in _AUTH_BARRIER_TEXT_MARKERS:
+        if all(marker in normalized for marker in marker_group):
+            return f"auth barrier text: {' + '.join(marker_group)}"
+
+    return None
 
 
 async def detect_auth_barrier_quick(page: Page) -> str | None:
@@ -448,14 +419,20 @@ async def wait_for_remembered_sign_in(
         url = page.url
         if not _is_remembered_sign_in_route(url):
             return saw_interstitial
-        body = await _page_body_text(page)
+        try:
+            async with asyncio.timeout_at(deadline):
+                body = await _page_body_text(page)
+        except TimeoutError:
+            return False
         if body is None:
             # A navigation already in flight. Keep waiting only after the
             # interstitial was identified; a login form whose text cannot be
             # read is not this page.
             if not saw_interstitial or loop.time() >= deadline:
                 return False
-            await asyncio.sleep(_REMEMBERED_SIGN_IN_POLL_SECONDS)
+            await asyncio.sleep(
+                min(_REMEMBERED_SIGN_IN_POLL_SECONDS, max(0, deadline - loop.time()))
+            )
             continue
         if not is_remembered_sign_in(url, body):
             return False
@@ -471,7 +448,9 @@ async def wait_for_remembered_sign_in(
                 timeout / 1000,
             )
             return False
-        await asyncio.sleep(_REMEMBERED_SIGN_IN_POLL_SECONDS)
+        await asyncio.sleep(
+            min(_REMEMBERED_SIGN_IN_POLL_SECONDS, max(0, deadline - loop.time()))
+        )
 
 
 def _is_account_restricted_url(url: str) -> bool:
@@ -537,17 +516,28 @@ async def _has_auth_cookie(page: Page) -> bool:
     )
 
 
-async def wait_for_manual_login(page: Page, timeout: int = 300000) -> None:
+class PeerSignedInError(Exception):
+    """Another login published a session while this one was still waiting."""
+
+
+async def wait_for_manual_login(
+    page: Page,
+    timeout: int = 300000,
+    *,
+    stop_when: Callable[[], bool] | None = None,
+) -> None:
     """Wait for user to manually complete login.
 
     Args:
         page: Patchright page object
         timeout: Timeout in milliseconds. ``0`` waits with no time limit.
+        stop_when: Asked once per poll; true ends the wait.
 
     Raises:
         AuthenticationError: If the timeout elapses before login completes.
         AccountRestrictedError: If any tab lands on LinkedIn's
             account-restriction route.
+        PeerSignedInError: *stop_when* answered true.
     """
     minutes = timeout / 60000
     if timeout:
@@ -596,11 +586,12 @@ async def wait_for_manual_login(page: Page, timeout: int = 300000) -> None:
 
     while True:
         _check_wait_budget(log_status=False)
-        # interactive_login rotates the old profile before opening this context,
-        # so any li_at here was issued after the current login's challenges
-        # cleared. The cookie belongs to the context rather than a tab and survives
-        # the tab
-        # that completed sign-in being closed.
+        if stop_when is not None and stop_when():
+            raise PeerSignedInError
+        # interactive_login opens this context on a fresh empty directory, so
+        # any li_at here was issued after the current login's challenges
+        # cleared. The cookie belongs to the context rather than a tab and
+        # survives the tab that completed sign-in being closed.
         try:
             remaining = _remaining_wait_seconds()
             if remaining is None:

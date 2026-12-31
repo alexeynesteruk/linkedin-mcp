@@ -1,13 +1,13 @@
 """Browser-DOM tests for the messaging sidebar programs.
 
 The unit suite mocks ``page.evaluate``, so the three programs in
-``scraping/conversations.py`` never execute there: the click-to-capture loop,
+``linkedin/conversations.py`` never execute there: the click-to-capture loop,
 the scrollable-region walk and the main-text wait are all asserted as call
 arguments and nothing else. These cases run them in headless chromium.
 
 The click loop is the reason this file exists. Selecting a conversation row
 marks the thread read on LinkedIn, so the order of the name filter and the
-click is the closest thing to a write anywhere in the scraping package, and
+click is the closest thing to a write anywhere in the linkedin package, and
 that ordering lives entirely inside the JavaScript. A mocked ``evaluate``
 cannot tell a loop that filters first from one that clicks first. The same
 holds for thread ownership: whether a row is credited with the thread its own
@@ -26,22 +26,17 @@ Skipped automatically when chromium is not installed; run locally after
 
 from __future__ import annotations
 
-from typing import Any
-
 import json
+from typing import Any
 
 import pytest
 from patchright.async_api import Page, async_playwright
 
-from linkedin_mcp_server.scraping.content import PageContentReader
-from linkedin_mcp_server.scraping.conversations import (
-    CLICK_INBOX_PAGER_JS,
-    INBOX_LIST_STATE_JS,
-    ConversationReader,
-)
-from linkedin_mcp_server.scraping.navigation import PageNavigator
-from linkedin_mcp_server.scraping.profile_page import ProfilePageReader
-from linkedin_mcp_server.scraping.session import ScrapingSession
+from linkedin_mcp_server.linkedin.content import PageContentReader
+from linkedin_mcp_server.linkedin.conversations import ConversationReader
+from linkedin_mcp_server.linkedin.navigation import PageNavigator
+from linkedin_mcp_server.linkedin.profile_page import ProfilePageReader
+from linkedin_mcp_server.linkedin.session import PageSession
 
 #: CI uses ``--dist loadgroup``. Keep every test that launches Chromium on one
 #: worker so browser startups cannot compete with the DOM cases' wall-clock
@@ -63,7 +58,7 @@ async def _no_message_target() -> Any:
 
 def _reader(page: Page) -> ConversationReader:
     """Wire the conversation owner the way the facade does."""
-    session = ScrapingSession(page)
+    session = PageSession(page)
     return ConversationReader(
         session,
         PageNavigator(session),
@@ -915,6 +910,39 @@ class TestThreadOwnershipAgainstRealDom:
         assert attributed(outcome) == []
         assert stop_of(outcome) == ("Select conversation with A", 0)
 
+    @pytest.mark.parametrize(
+        "dest",
+        [
+            "/messaging/thread/new/",
+            "/messaging/thread/new?recipient=A",
+            "/messaging/thread/%6Eew/",
+        ],
+    )
+    async def test_compose_destination_is_not_attributed_to_a_row(self, dom_page, dest):
+        await serve(
+            dom_page,
+            phased_sidebar([row("A", dest=dest), row("B")]),
+            start=COMPOSE_URL,
+        )
+
+        outcome = await scan(dom_page)
+
+        assert attributed(outcome) == []
+        assert stop_of(outcome) == ("Select conversation with A", 0)
+        assert await clicked(dom_page) == ["A"]
+
+    async def test_compose_start_has_no_existing_thread(self, dom_page):
+        await serve(
+            dom_page,
+            phased_sidebar([row("A")]),
+            start=f"{ORIGIN}/messaging/thread/new/",
+        )
+
+        outcome = await scan(dom_page)
+
+        assert outcome.start_thread_id is None
+        assert attributed(outcome) == [("A", "A")]
+
     async def test_a_real_thread_with_a_query_or_hash_is_accepted(self, dom_page):
         await serve(
             dom_page,
@@ -1299,7 +1327,7 @@ class TestTheMainTextWaitAgainstRealDom:
         )
 
         with caplog.at_level(
-            "DEBUG", logger="linkedin_mcp_server.scraping.conversations"
+            "DEBUG", logger="linkedin_mcp_server.linkedin.conversations"
         ):
             await _reader(dom_page)._wait_for_main_text(
                 minimum_length=100, timeout=300, log_context="Messaging inbox"
@@ -1308,178 +1336,43 @@ class TestTheMainTextWaitAgainstRealDom:
         assert "Messaging inbox content did not appear" in caplog.text
 
 
-def pill_document(*, pressed: set[str] | None = None, duplicate: str | None = None):
-    """Filter pills that toggle ``aria-pressed`` on click, radio-style.
+class TestPageTimeZone:
+    """The zone program runs in the page and reads the browser's own zone.
 
-    A click on the pressed pill clears it, which is how the real pills behave
-    and why activation must not click one that is already on. ``#log`` counts
-    the clicks.
+    The context is given a zone here only to have a known answer; production
+    never sets one, so the page reports whatever the host or container runs
+    in, and that is the zone LinkedIn renders message times in.
     """
-    names = ["Unread", "Jobs", "Starred"]
-    buttons = "".join(
-        f'<button aria-pressed="{"true" if name in (pressed or set()) else "false"}"'
-        f' onclick="pick(this)">{name}</button>'
-        for name in names
+
+    @pytest.mark.parametrize(
+        "zone,names,offset",
+        [
+            # Chromium names Asia/Kolkata by its older link, Asia/Calcutta.
+            ("Asia/Kolkata", {"Asia/Kolkata", "Asia/Calcutta"}, "+05:30"),
+            ("America/Caracas", {"America/Caracas"}, "-04:00"),
+            # A zero offset comes back from the page as -0, a float.
+            ("UTC", {"UTC"}, "+00:00"),
+            ("Africa/Abidjan", {"Africa/Abidjan"}, "+00:00"),
+        ],
     )
-    if duplicate:
-        buttons += f"<button>{duplicate}</button>"
-    return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>Messaging</title></head>
-<body>
-  <p id="log"></p>
-  <main>{buttons}</main>
-  <script>
-    function pick(button) {{
-      const log = document.getElementById('log');
-      log.textContent += 'x';
-      const wasOn = button.getAttribute('aria-pressed') === 'true';
-      document.querySelectorAll('button').forEach(
-        other => other.setAttribute('aria-pressed', 'false')
-      );
-      button.setAttribute('aria-pressed', wasOn ? 'false' : 'true');
-    }}
-  </script>
-</body></html>
-"""
+    async def test_the_page_reports_the_zone_it_renders_in(
+        self, dom_page, zone: str, names: set[str], offset: str
+    ):
+        browser = dom_page.context.browser
+        assert browser is not None
+        context = await browser.new_context(timezone_id=zone)
+        try:
+            page = await context.new_page()
+            await serve(page, sidebar([("Ada Lovelace", "2-ada")]))
 
+            result = await _reader(page)._add_time_zone(
+                {"url": BASE_URL, "sections": {"inbox": "Ada Lovelace 8:20 PM"}}
+            )
+        finally:
+            await context.close()
 
-class TestInboxFilterPillAgainstRealDom:
-    async def test_an_off_pill_is_clicked_once_and_ends_pressed(self, dom_page):
-        await serve(dom_page, pill_document())
-
-        assert await _reader(dom_page)._activate_inbox_filter("Unread") is True
-
-        assert await dom_page.locator("#log").inner_text() == "x"
-        assert (
-            await dom_page.get_by_role(
-                "button", name="Unread", exact=True
-            ).get_attribute("aria-pressed")
-            == "true"
-        )
-
-    async def test_an_already_pressed_pill_is_not_toggled_off(self, dom_page):
-        """The state can survive the navigation to the compose page."""
-        await serve(dom_page, pill_document(pressed={"Unread"}))
-
-        assert await _reader(dom_page)._activate_inbox_filter("Unread") is True
-
-        assert await dom_page.locator("#log").inner_text() == ""
-        assert (
-            await dom_page.get_by_role(
-                "button", name="Unread", exact=True
-            ).get_attribute("aria-pressed")
-            == "true"
-        )
-
-    async def test_a_missing_pill_fails_closed(self, dom_page):
-        await serve(dom_page, pill_document())
-
-        assert await _reader(dom_page)._activate_inbox_filter("Ungelesen") is False
-
-    async def test_an_ambiguous_pill_name_fails_closed(self, dom_page):
-        await serve(dom_page, pill_document(duplicate="Unread"))
-
-        assert await _reader(dom_page)._activate_inbox_filter("Unread") is False
-
-
-class TestStableRowsAgainstRealDom:
-    async def test_the_wait_outlasts_a_list_that_swaps_after_the_click(self, dom_page):
-        """Stale rows attached at click time are not the settled list."""
-        await serve(
-            dom_page,
-            "<!DOCTYPE html><html><body><main><ul id='l'>"
-            "<li><label aria-label='Old One'></label></li></ul></main>"
-            "<script>setTimeout(() => {"
-            "document.getElementById('l').innerHTML ="
-            " \"<li><label aria-label='New One'></label></li>\";"
-            "}, 600);</script></body></html>",
-        )
-
-        await _reader(dom_page)._wait_for_stable_rows()
-
-        assert await dom_page.evaluate(
-            "() => Array.from(document.querySelectorAll('main li label'))"
-            ".map(l => l.getAttribute('aria-label'))"
-        ) == ["New One"]
-
-    async def test_an_empty_list_settles_without_error(self, dom_page):
-        await serve(dom_page, "<!DOCTYPE html><html><body><main></main></body></html>")
-
-        await _reader(dom_page)._wait_for_stable_rows()
-
-
-PAGER_LABELS = ("Load more", "Mehr laden", "q7n2p1")
-
-
-def _inbox_list(*, pager: str | None, extra: str = "") -> str:
-    pager_html = ""
-    if pager is not None:
-        pager_html = (
-            f'<button type="button" onclick="'
-            f"document.body.setAttribute('data-clicked','pager')"
-            f'">{pager}</button>'
-        )
-    return f"""<!DOCTYPE html><html><body><main>
-      <ul>
-        <li>
-          <label aria-label="Select conversation with Ada">Ada</label>
-          <button type="button"
-            onclick="document.body.setAttribute('data-clicked','row')"
-            >Ada</button>
-        </li>
-      </ul>
-      {pager_html}
-      {extra}
-    </main></body></html>"""
-
-
-class TestInboxPager:
-    """The inbox pager is structural: last visible main button after the last
-    conversation row, and not inside a conversation row."""
-
-    @pytest.mark.parametrize("label", PAGER_LABELS)
-    async def test_the_button_after_the_last_row_is_the_pager(self, dom_page, label):
-        await dom_page.set_content(_inbox_list(pager=label))
-        assert await dom_page.evaluate(INBOX_LIST_STATE_JS) == {
-            "rows": 1,
-            "pager": True,
-        }
-        assert await dom_page.evaluate(CLICK_INBOX_PAGER_JS) is True
-        assert (
-            await dom_page.evaluate("document.body.getAttribute('data-clicked')")
-            == "pager"
-        )
-
-    async def test_a_button_inside_a_conversation_row_is_not_the_pager(self, dom_page):
-        await dom_page.set_content(_inbox_list(pager=None))
-        assert await dom_page.evaluate(INBOX_LIST_STATE_JS) == {
-            "rows": 1,
-            "pager": False,
-        }
-        assert await dom_page.evaluate(CLICK_INBOX_PAGER_JS) is False
-        assert (
-            await dom_page.evaluate("document.body.getAttribute('data-clicked')")
-            is None
-        )
-
-    async def test_a_button_before_the_last_row_is_not_the_pager(self, dom_page):
-        html = """<!DOCTYPE html><html><body><main>
-          <button type="button">Filter</button>
-          <ul><li><label aria-label="Select conversation with Ada">Ada</label></li></ul>
-        </main></body></html>"""
-        await dom_page.set_content(html)
-        assert await dom_page.evaluate(INBOX_LIST_STATE_JS) == {
-            "rows": 1,
-            "pager": False,
-        }
-
-    async def test_an_empty_list_has_no_pager(self, dom_page):
-        await dom_page.set_content(
-            "<!DOCTYPE html><html><body><main>"
-            "<button type='button'>Load more</button>"
-            "</main></body></html>"
-        )
-        assert await dom_page.evaluate(INBOX_LIST_STATE_JS) == {
-            "rows": 0,
-            "pager": False,
-        }
+        reported = result["time_zone"]
+        assert reported["utc_offset"] == offset
+        # The name is what a caller converts with, so it must name this zone.
+        # A zone that only shares today's offset converts older times wrongly.
+        assert reported["id"] in names

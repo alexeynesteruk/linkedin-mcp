@@ -1,11 +1,12 @@
-"""Local evidence notes for scraper failures."""
+"""Local evidence notes for page-read failures."""
 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict
 import json
+import logging
 import socket
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
@@ -17,8 +18,10 @@ from linkedin_mcp_server.common_utils import (
     slugify_fragment,
     utcnow_iso,
 )
+from linkedin_mcp_server.core.exceptions import LinkedInOperationError
 from linkedin_mcp_server.core.proxy_errors import redact_proxy_credentials
 from linkedin_mcp_server.debug_trace import get_trace_dir, mark_trace_for_retention
+from linkedin_mcp_server.exceptions import LinkedInMCPError
 from linkedin_mcp_server.session_state import (
     auth_root_dir,
     get_runtime_id,
@@ -29,6 +32,8 @@ from linkedin_mcp_server.session_state import (
     runtime_profile_dir,
     runtime_storage_state_path,
 )
+
+logger = logging.getLogger(__name__)
 
 ISSUE_URL = "https://github.com/stickerdaniel/linkedin-mcp-server/issues/new/choose"
 PACKET_SKILL_URL = (
@@ -52,7 +57,15 @@ def build_issue_diagnostics(
     target_url: str | None = None,
     section_name: str | None = None,
 ) -> dict[str, Any]:
-    """Write local evidence notes and return MCP-safe diagnostic locations."""
+    """Log the traceback, write local notes and return MCP-safe locations.
+
+    An error this server raised itself, without a cause, names a condition the
+    caller has already logged. Its traceback would add only noise.
+    """
+    if exception.__cause__ is not None or not isinstance(
+        exception, (LinkedInMCPError, LinkedInOperationError)
+    ):
+        logger.warning("Failure details for %s", context, exc_info=exception)
     timestamp = utcnow_iso()
     source_profile_dir = _safe_source_profile_dir()
     current_runtime_id = get_runtime_id()
@@ -238,7 +251,7 @@ def _public_issue_diagnostics(
 def _safe_source_profile_dir():
     try:
         return get_source_profile_dir()
-    except Exception:
+    except Exception:  # noqa: BLE001
         return (Path.home() / ".linkedin-mcp" / "profile").expanduser()
 
 
@@ -254,7 +267,7 @@ def _suggest_issue_title(
     if "/recent-activity/" in route:
         summary = f"recent-activity redirect loop in {section} on {current_runtime_id}"
     else:
-        summary = f"{section} scrape failure in {context} on {current_runtime_id}"
+        summary = f"{section} read failure in {context} on {current_runtime_id}"
     return f"{ISSUE_TITLE_PREFIX} {summary}"
 
 
@@ -273,7 +286,7 @@ def _find_existing_issues(payload: dict[str, Any]) -> list[dict[str, Any]]:
     try:
         with urlopen(request, timeout=3) as response:
             data = json.loads(response.read().decode("utf-8"))
-    except Exception:
+    except Exception:  # noqa: BLE001
         return []
 
     issues: list[dict[str, Any]] = []
@@ -301,6 +314,6 @@ def _issue_search_query(payload: dict[str, Any]) -> str:
     if "/recent-activity/" in route:
         summary = '"recent-activity redirect loop"'
     else:
-        section = payload.get("section_name") or "scrape"
+        section = payload.get("section_name") or "read failure"
         summary = f'"{section}"'
     return f"repo:stickerdaniel/linkedin-mcp-server is:issue is:open {summary}"

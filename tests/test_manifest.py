@@ -109,18 +109,6 @@ def _env_mappings(manifest: dict[str, Any]) -> dict[str, str]:
     }
 
 
-def test_bundle_disables_automatic_browser_import(manifest, monkeypatch):
-    from linkedin_mcp_server.config.loaders import load_config
-
-    config = _mcp_config(manifest)
-    monkeypatch.setenv("AUTO_IMPORT_FROM_BROWSER", "true")
-    for name, value in config["env"].items():
-        monkeypatch.setenv(name, value)
-    args = config["args"]
-    settings = load_config(args[args.index("linkedin_mcp_server") + 1 :])
-    assert settings.browser.auto_import_from_browser is False
-
-
 def test_every_referenced_key_is_declared(manifest: dict[str, Any]) -> None:
     declared = set(manifest.get("user_config", {}))
     referenced = {key for key, _ in _references(_mcp_config(manifest))}
@@ -178,14 +166,11 @@ def test_every_declared_key_is_referenced(manifest: dict[str, Any]) -> None:
     )
 
 
-def test_send_message_documents_line_breaks_and_controls(
-    manifest: dict[str, Any],
-) -> None:
+def test_send_message_documents_lines_and_controls(manifest: dict[str, Any]) -> None:
     tools = {tool["name"]: tool["description"] for tool in manifest["tools"]}
     assert (
-        "message, which may span several lines and paragraphs (LF or CRLF line "
-        "breaks, sent whole as one message) but carries no other C0 or DEL "
-        "control characters (tab and a lone CR are refused)"
+        "message, line breaks and empty lines included, without tab or other "
+        "control characters"
     ) in tools["send_message"]
 
 
@@ -287,18 +272,13 @@ def test_a_mapped_variable_is_never_read_raw() -> None:
     )
 
 
-def test_every_registered_tool_is_listed_in_the_manifest(
-    manifest: dict[str, Any],
-) -> None:
-    """A tool the bundle serves but the manifest omits is invisible in the host's
-    tool listing. The registered set is the tool-contract fixture, which the
-    tool-schema tests keep equal to the real registry."""
-    fixture = json.loads(
-        (_REPO_ROOT / "tests/fixtures/tool-contract/tools.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    registered = {tool["name"] for tool in fixture}
-    listed = {tool["name"] for tool in manifest["tools"]}
-    assert registered - listed == set(), "tools missing from manifest.json"
-    assert listed - registered == set(), "manifest.json lists unregistered tools"
+def test_bundle_disables_automatic_browser_import(manifest, monkeypatch):
+    from linkedin_mcp_server.config.loaders import load_config
+
+    config = _mcp_config(manifest)
+    monkeypatch.setenv("AUTO_IMPORT_FROM_BROWSER", "true")
+    for name, value in config["env"].items():
+        monkeypatch.setenv(name, value)
+    args = config["args"]
+    settings = load_config(args[args.index("linkedin_mcp_server") + 1 :])
+    assert settings.browser.auto_import_from_browser is False

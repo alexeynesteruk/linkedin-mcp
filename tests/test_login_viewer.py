@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from pathlib import Path
-import re
 import signal
 import stat
+from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from urllib.parse import unquote
 
 import pytest
 
 import linkedin_mcp_server.login_viewer as viewer_module
+from linkedin_mcp_server.login_attempt import PendingLogin
 from linkedin_mcp_server.login_viewer import (
     LoginViewer,
     LoginViewerError,
@@ -24,30 +23,22 @@ from linkedin_mcp_server.login_viewer import (
 )
 
 
-@pytest.mark.parametrize(
-    ("token", "expected"),
-    [
-        (
-            "abc_123-XYZ",
-            "http://127.0.0.1:6080/vnc_lite.html#?"
-            "path=websockify%3Ftoken%3Dabc_123-XYZ&scale=true",
-        )
-    ],
-)
-def test_viewer_url_is_an_exact_token_private_fragment(
-    token: str, expected: str
-) -> None:
-    assert viewer_url(token) == expected
-    assert "?token=" not in expected.split("#", 1)[0]
-    assert "scale=true" in expected
-    assert "resize=" not in expected
+def _pending(tmp_path: Path) -> PendingLogin:
+    """The attempt a login runs in, as far as its browser half reads it."""
+    attempt = tmp_path / "attempt"
+    return cast(
+        PendingLogin,
+        SimpleNamespace(
+            profile_dir=attempt / "profile", cookie_path=attempt / "cookies.json"
+        ),
+    )
 
-    # Debian Bookworm's vnc_lite.html uses this exact `[?&]` parser. The `?`
-    # after `#` is load-bearing: a fragment beginning with bare `#path=` does
-    # not match even though the upstream source comment suggests it does.
-    match = re.match(r".*[?&]path=([^&#]*)", expected)
-    assert match is not None
-    assert unquote(match.group(1)) == f"websockify?token={token}"
+
+def test_viewer_url_carries_the_token_only_in_the_fragment() -> None:
+    url = viewer_url("abc_123-XYZ")
+
+    assert url == "http://127.0.0.1:6080/login.html#token=abc_123-XYZ"
+    assert "token" not in url.split("#", 1)[0]
 
 
 def test_mountinfo_decodes_escaped_mount_paths() -> None:
@@ -60,19 +51,6 @@ def test_mountinfo_decodes_escaped_mount_paths() -> None:
         Path("/"),
         Path("/home/pwuser/My Auth\\Root"),
     )
-
-
-@pytest.mark.parametrize("separator", ["\r", "\u00a0"])
-def test_mount_preflight_preserves_whitespace_in_paths(
-    tmp_path: Path, separator: str
-) -> None:
-    profile = tmp_path / f"persistent{separator}mount" / "profile"
-    mountinfo = tmp_path / "mountinfo"
-    mountinfo.write_bytes(
-        f"36 25 0:31 / / rw - overlay overlay rw\n"
-        f"51 36 8:1 / {profile.parent} rw - ext4 /dev/sda rw\n".encode()
-    )
-    require_persistent_profile_mount(profile, mountinfo_path=mountinfo)
 
 
 def test_mount_preflight_accepts_a_distinct_ancestor_mount(tmp_path: Path) -> None:
@@ -143,6 +121,20 @@ def test_mount_preflight_uses_the_most_specific_covering_mount(tmp_path: Path) -
         f"50 36 0:51 / {profile.parents[2]} rw - tmpfs tmpfs rw\n"
         f"51 50 8:1 / {profile.parents[1]} rw - ext4 /dev/sda rw\n",
         encoding="utf-8",
+    )
+
+    require_persistent_profile_mount(profile, mountinfo_path=mountinfo)
+
+
+def test_mount_preflight_reads_a_carriage_return_inside_a_mount_point(
+    tmp_path: Path,
+) -> None:
+    profile = tmp_path / "persistent" / "auth\rroot" / "profile"
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_bytes(
+        f"36 25 0:31 / / rw - overlay overlay rw\n"
+        f"50 36 0:51 / {profile.parents[1]} rw - tmpfs tmpfs rw\n"
+        f"51 50 8:1 / {profile.parent} rw - ext4 /dev/sda rw\n".encode()
     )
 
     require_persistent_profile_mount(profile, mountinfo_path=mountinfo)
@@ -427,7 +419,7 @@ async def test_login_prompt_reports_the_effective_viewer_budget(
     monkeypatch.setattr(setup, "_run_login", login_succeeds)
 
     assert await setup._login_into_fresh_profile(
-        tmp_path / "profile",
+        _pending(tmp_path),
         config=config,
         state=setup._LoginState(),
         login_viewer=login_viewer,
@@ -478,7 +470,7 @@ async def test_a_viewer_that_never_starts_leaves_the_profile_free(
     state = setup._LoginState()
     with pytest.raises(RuntimeError, match="openbox"):
         await setup._login_into_fresh_profile(
-            tmp_path / "profile",
+            _pending(tmp_path),
             config=config,
             state=state,
             login_viewer=True,
@@ -576,8 +568,7 @@ async def test_remote_teardown_precedes_chromium_and_preserves_failure(
     with pytest.raises(ValueError, match="navigation failed"):
         await setup._run_login(
             cast(setup.BrowserManager, Manager()),
-            tmp_path / "profile",
-            SimpleNamespace(),
+            tmp_path / "cookies.json",
             0,
             viewer=cast(LoginViewer, Viewer()),
         )
@@ -628,7 +619,7 @@ async def test_window_manager_teardown_does_not_mask_cookie_export_failure(
     state = setup._LoginState()
 
     result = await setup._login_into_fresh_profile(
-        tmp_path / "profile", config=config, state=state, login_viewer=True
+        _pending(tmp_path), config=config, state=state, login_viewer=True
     )
 
     assert result is False

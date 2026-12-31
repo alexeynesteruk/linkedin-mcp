@@ -20,23 +20,22 @@ Skipped automatically when chromium is not installed; run locally after
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlparse
 
-import json
-
 import pytest
 from patchright.async_api import async_playwright
 
-from linkedin_mcp_server.core.exceptions import LinkedInScraperException
-from linkedin_mcp_server.scraping import conversations
-from linkedin_mcp_server.scraping.content import PageContentReader
-from linkedin_mcp_server.scraping.conversations import ConversationReader
-from linkedin_mcp_server.scraping.navigation import PageNavigator
-from linkedin_mcp_server.scraping.profile_page import ProfilePageReader
-from linkedin_mcp_server.scraping.session import ScrapingSession
-from linkedin_mcp_server.scraping.text import CONVERSATION_ACTIONS_EN_US
+from linkedin_mcp_server.core.exceptions import LinkedInOperationError
+from linkedin_mcp_server.linkedin import conversations
+from linkedin_mcp_server.linkedin.content import PageContentReader
+from linkedin_mcp_server.linkedin.conversations import ConversationReader
+from linkedin_mcp_server.linkedin.navigation import PageNavigator
+from linkedin_mcp_server.linkedin.profile_page import ProfilePageReader
+from linkedin_mcp_server.linkedin.session import PageSession
+from linkedin_mcp_server.linkedin.text import CONVERSATION_ACTIONS_EN_US
 
 pytestmark = [
     pytest.mark.browser_dom,
@@ -220,7 +219,7 @@ async def load_conversation(page, url: str) -> None:
 
 async def archive(page, thread_id: str = "2-abc") -> dict[str, Any]:
     """Archive on the served page the way the workflow does, reloads stubbed."""
-    session = ScrapingSession(page)
+    session = PageSession(page)
     reader = ConversationReader(
         session,
         PageNavigator(session),
@@ -293,7 +292,7 @@ async def test_a_click_that_did_not_hold_is_not_reported_archived(dom_page):
     await serve(dom_page, thread_page(body=" data-refuse"))
 
     with pytest.raises(
-        LinkedInScraperException,
+        LinkedInOperationError,
         match=r"after a reload LinkedIn files it under \['INBOX', 'PRIMARY_INBOX'\]",
     ):
         await archive(dom_page)
@@ -303,7 +302,7 @@ async def test_a_click_that_did_not_hold_is_not_reported_archived(dom_page):
 async def test_a_thread_whose_folder_never_loads_is_not_touched(dom_page):
     await serve(dom_page, thread_page(body=" data-silent"))
 
-    with pytest.raises(LinkedInScraperException, match="never named its folder"):
+    with pytest.raises(LinkedInOperationError, match="never named its folder"):
         await archive(dom_page)
     assert await chosen(dom_page) == []
     assert await dom_page.locator('[role="menu"]').count() == 0
@@ -313,7 +312,7 @@ async def test_a_thread_whose_folder_never_loads_is_not_touched(dom_page):
 async def test_a_thread_in_neither_or_both_folders_is_not_touched(dom_page, folder):
     await serve(dom_page, thread_page(body=f' data-folder="{folder}"'))
 
-    with pytest.raises(LinkedInScraperException, match="exactly one of the inbox"):
+    with pytest.raises(LinkedInOperationError, match="exactly one of the inbox"):
         await archive(dom_page)
     assert await chosen(dom_page) == []
     assert await dom_page.locator('[role="menu"]').count() == 0
@@ -322,7 +321,7 @@ async def test_a_thread_in_neither_or_both_folders_is_not_touched(dom_page, fold
 async def test_the_folder_of_another_thread_is_not_read_as_this_ones(dom_page):
     """Only the conversation naming this thread counts, not one beside it."""
     await serve(dom_page, thread_page(archived=True))
-    session = ScrapingSession(dom_page)
+    session = PageSession(dom_page)
     reader = ConversationReader(
         session,
         PageNavigator(session),
@@ -336,7 +335,7 @@ async def test_the_folder_of_another_thread_is_not_read_as_this_ones(dom_page):
         )
 
     with patch.object(reader._navigator, "_navigate_to_page", side_effect=navigate):
-        with pytest.raises(LinkedInScraperException, match="never named its folder"):
+        with pytest.raises(LinkedInOperationError, match="never named its folder"):
             await reader.archive_conversation("2-abc")
     assert await chosen(dom_page) == []
 
@@ -354,7 +353,7 @@ async def test_a_menu_with_neither_item_chooses_nothing_and_says_what_it_held(
         menus_open.append(await page.locator('[role="menu"]').count())
 
     with patch.object(conversations, "record_page_trace", side_effect=trace):
-        with pytest.raises(LinkedInScraperException) as raised:
+        with pytest.raises(LinkedInOperationError) as raised:
             await archive(dom_page)
 
     message = str(raised.value)
@@ -377,7 +376,7 @@ async def test_an_archive_control_outside_the_dropdown_is_never_taken(dom_page):
     await serve(dom_page, thread_page(body=" data-pill", items="Mark as unread"))
 
     with patch.object(conversations, "record_page_trace", new_callable=AsyncMock):
-        with pytest.raises(LinkedInScraperException, match="did not offer"):
+        with pytest.raises(LinkedInOperationError, match="did not offer"):
             await archive(dom_page)
     assert await chosen(dom_page) == []
 
@@ -398,7 +397,7 @@ async def test_a_dropdown_away_from_its_button_is_refused_and_quoted(dom_page):
     await serve(dom_page, thread_page(body=" data-portal"))
 
     with patch.object(conversations, "record_page_trace", new_callable=AsyncMock):
-        with pytest.raises(LinkedInScraperException) as raised:
+        with pytest.raises(LinkedInOperationError) as raised:
             await archive(dom_page)
 
     assert (
@@ -413,7 +412,7 @@ async def test_a_menu_offering_archive_twice_chooses_nothing(dom_page):
     await serve(dom_page, thread_page(items=f"{ARCHIVE},{ARCHIVE}"))
 
     with patch.object(conversations, "record_page_trace", new_callable=AsyncMock):
-        with pytest.raises(LinkedInScraperException, match="did not offer exactly one"):
+        with pytest.raises(LinkedInOperationError, match="did not offer exactly one"):
             await archive(dom_page)
     assert await chosen(dom_page) == []
 
@@ -423,7 +422,7 @@ async def test_two_thread_option_buttons_are_not_guessed_at(dom_page):
 
     with patch.object(conversations, "record_page_trace", new_callable=AsyncMock):
         with pytest.raises(
-            LinkedInScraperException, match="2 options button\\(s\\) matched"
+            LinkedInOperationError, match="2 options button\\(s\\) matched"
         ):
             await archive(dom_page)
     assert await chosen(dom_page) == []
@@ -437,6 +436,6 @@ async def test_another_thread_is_never_acted_on(dom_page):
         url="https://www.linkedin.com/messaging/thread/2-other/",
     )
 
-    with pytest.raises(LinkedInScraperException, match="could not be opened"):
+    with pytest.raises(LinkedInOperationError, match="could not be opened"):
         await archive(dom_page)
     assert await chosen(dom_page) == []

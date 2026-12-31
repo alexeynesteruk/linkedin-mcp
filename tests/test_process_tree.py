@@ -10,14 +10,15 @@ import json
 import logging
 import os
 import secrets
+import select
 import signal
 import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 from collections.abc import Iterator
 from itertools import chain, repeat
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -25,8 +26,8 @@ import pytest
 
 import linkedin_mcp_server.process_gate as process_gate
 import linkedin_mcp_server.process_guardian as process_guardian
-from linkedin_mcp_server.process_protocol import new_nonce
 import linkedin_mcp_server.process_tree as process_tree
+from linkedin_mcp_server.process_protocol import new_nonce
 from linkedin_mcp_server.profile_lease import ProfileLease
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -124,28 +125,113 @@ def _windows_alive(pid: int) -> bool:
         handle.Close()
 
 
-def _alive(pid: int) -> bool:
+def _liveness(pid: int) -> bool | None:
+    """Whether a process is running: ``None`` when ``ps`` could not say."""
     if os.name == "nt":
         return _windows_alive(pid)
     try:
         os.kill(pid, 0)
     except OSError:
         return False
-    state = subprocess.run(
-        ["ps", "-o", "stat=", "-p", str(pid)],
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.strip()
+    try:
+        state = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5.0,
+        ).stdout.strip()
+    except subprocess.TimeoutExpired:
+        return None
     return bool(state) and not state.startswith("Z")
 
 
-def _wait_gone(*pids: int) -> bool:
-    for _ in range(500):
-        if not any(_alive(pid) for pid in pids):
+def _alive(pid: int) -> bool:
+    # An unanswered query proves neither survival nor exit, so it is no answer
+    # to either assertion this serves.
+    alive = _liveness(pid)
+    assert alive is not None, f"ps could not say whether {pid} is running"
+    return alive
+
+
+def _wait_gone(*pids: int, within: float = 5.0) -> bool:
+    # Not proven gone until a query says so; an unanswered one waits on.
+    # The last verdict comes from a query begun after the deadline, so one
+    # slow ps cannot spend the whole budget and leave nothing to decide on.
+    deadline = time.monotonic() + within
+    while True:
+        began = time.monotonic()
+        if all(_liveness(pid) is False for pid in pids):
             return True
+        if began >= deadline:
+            return False
         time.sleep(0.01)
-    return False
+
+
+def _first_line(process: subprocess.Popen[Any], within: float = 30.0) -> str:
+    # The whole line under one deadline: readiness says only that some bytes
+    # arrived, and a process can stall before the newline. Reads the pipe
+    # beneath any text wrapper, so the wrapper must not be read afterwards.
+    assert process.stdout is not None
+    fd = process.stdout.fileno()
+    deadline = time.monotonic() + within
+    line = b""
+    while not line.endswith(b"\n"):
+        left = deadline - time.monotonic()
+        assert left > 0, f"{process.pid} never wrote its first line"
+        ready, _, _ = select.select([fd], [], [], left)
+        if ready:
+            chunk = os.read(fd, 64)
+            assert chunk, f"{process.pid} closed its output before a line"
+            line += chunk
+    return line.decode()
+
+
+def _acquire_within(lease: ProfileLease, within: float = 30.0) -> None:
+    # The crash guardian holds the profile until a process scan answers, and a
+    # loaded host can keep ps past its bound for as long as the load lasts.
+    # Nothing in the guardian ends that hold, so the wait for it is
+    # a deadline, not a count of polls that lasts a few seconds.
+    deadline = time.monotonic() + within
+    while not lease.try_acquire():
+        if time.monotonic() >= deadline:
+            pytest.fail("the crash guardian did not release the profile")
+        time.sleep(0.01)
+
+
+def _marked_environment(marker: str) -> dict[str, str]:
+    # The crash guardian inherits its owner's environment, so a marker given
+    # to the owner names the guardian too, which no argv of it does.
+    return {**os.environ, process_tree._BROWSER_PROCESS_MARKER: marker}
+
+
+def _end_marked(*markers: str) -> None:
+    # Ends whatever still carries one of *markers*. The guardian and a detached
+    # browser lead their own sessions, so the owner's group never reaches them,
+    # and a stalled owner may never name them. A PID reported earlier is no
+    # identity either: once its process exits, the number can belong to anyone.
+    # A guardian left running keeps the profile locked after the test.
+    # One marker at a time, parents first: a driver still alive between a
+    # scan and its kill could launch a browser the scan never saw.
+    # Failures are reported only after every marker, so one marker's failure
+    # never skips the cleanup of the next.
+    deadline = time.monotonic() + 30.0
+    failures: list[str] = []
+    for marker in markers:
+        while (
+            not (scan := process_tree._scan_marked_posix_processes(marker)).conclusive
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.1)
+        if not scan.conclusive:
+            failures.append("no process scan answered, so a marked process may survive")
+        for pid in scan.processes:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        if not _wait_gone(*scan.processes):
+            failures.append("a marked process outlived SIGKILL")
+    if failures:
+        pytest.fail("; ".join(failures))
 
 
 @pytest.mark.parametrize(("exit_code", "expected"), [(259, True), (7, False)])
@@ -1213,7 +1299,11 @@ class TestPosixProcessGroups:
     def test_eperm_before_the_killed_leader_is_waitable_is_waited_out(
         self, monkeypatch: pytest.MonkeyPatch
     ):
-        """The loaded-macOS shape: the kill landed, waitid has not caught up."""
+        """The loaded-macOS shape: the kill landed, waitid has not caught up.
+
+        See the killpg EPERM entry in docs/daemon-measurements.md.
+        """
+        # Pre-kill check, after the kill, at the first EPERM, at the second.
         observations = iter([None, None, None, object()])
         signals: list[int] = []
         monkeypatch.setattr(
@@ -1380,7 +1470,7 @@ class TestPosixProcessGroups:
                 locals().get("target_pid"),
                 locals().get("grandchild_pid"),
             ):
-                if isinstance(pid, int) and _alive(pid):
+                if isinstance(pid, int) and _liveness(pid) is not False:
                     os.kill(pid, signal.SIGKILL)
 
     @_POSIX_ONLY
@@ -1409,7 +1499,7 @@ class TestPosixProcessGroups:
                 locals().get("target_pid"),
                 locals().get("grandchild_pid"),
             ):
-                if isinstance(pid, int) and _alive(pid):
+                if isinstance(pid, int) and _liveness(pid) is not False:
                     os.kill(pid, signal.SIGKILL)
 
     @_POSIX_ONLY
@@ -1478,7 +1568,7 @@ os._exit(0)
             assert _wait_gone(supervisor_pid, worker_pid, target_pid, grandchild_pid)
         finally:
             for pid in (supervisor_pid, worker_pid, target_pid, grandchild_pid):
-                if _alive(pid):
+                if _liveness(pid) is not False:
                     os.kill(pid, signal.SIGKILL)
 
 
@@ -1740,10 +1830,10 @@ class TestOneLaunchesResidualBrowser:
 
     Patchright's graceful close waits for the leader it spawned and for its
     temporary directories, and signals the detached group only when that attempt
-    fails (1.61.2 and 1.63.0, ``packages/utils/processLauncher.ts``). So a close that
-    returns cleanly is not evidence, and the drain that supplies it runs while
-    the owner keeps living -- which is what makes its aim, rather than its
-    reach, the thing worth testing.
+    fails (1.61.2, 1.63.0 and 1.64.4, ``packages/utils/processLauncher.ts``). So
+    a close that returns cleanly is not evidence, and the drain that supplies it
+    runs while the owner keeps living -- which is what makes its aim, rather than
+    its reach, the thing worth testing.
     """
 
     @staticmethod
@@ -2008,13 +2098,21 @@ class TestTheMarkerScanSeparatesEmptyFromUnanswerable:
         )
 
     def test_a_ps_slowed_by_load_still_answers(self, monkeypatch: pytest.MonkeyPatch):
-        """A slow ``ps`` is still a working one, and its answer is still proof."""
+        """A slow ``ps`` is still a working one, and its answer is still proof.
+
+        Printing every process's environment takes up to about a second on an
+        unloaded Mac, and load stretches it past that. Reading such a scan as
+        unanswerable made a drain report a clean close as unconfirmed, which
+        keeps the profile until the server restarts.
+        """
         self._bsd(monkeypatch)
         monkeypatch.setattr(process_tree.Path, "is_file", lambda _self: True)
         answers_after = 3.0
         rows = b"  902 /chromium LINKEDIN_MCP_BROWSER_PROCESS_MARKER=marker\n"
 
         def run(*_args: Any, timeout: float, **_kwargs: Any) -> Any:
+            # What `subprocess.run` does with a child that needs longer than it
+            # is given, without spending the seconds.
             if timeout < answers_after:
                 raise subprocess.TimeoutExpired(cmd="ps", timeout=timeout)
             return SimpleNamespace(stdout=rows)
@@ -2051,6 +2149,17 @@ class TestTheMarkerScanSeparatesEmptyFromUnanswerable:
         proved: bool,
         unscanned: bool,
     ):
+        """Ancestry, marker scans and polling all spend the same close budget.
+
+        Both scanners run for real; only the subprocess waits and the clock
+        are simulated. The pause cases leave less than a polling interval,
+        and the ancestry cases leave less than a snapshot's usual allowance.
+        This bounds waits we control, not OS process creation or scheduling.
+
+        *unscanned* is whether the drain may say it could not scan. A pause
+        that spends the budget must end the drain on the scan that answered,
+        rather than on a further round whose scans no longer may run.
+        """
         self._bsd(monkeypatch)
         monkeypatch.setattr(process_tree.Path, "is_file", lambda _self: True)
         now = 0.0
@@ -2079,6 +2188,8 @@ class TestTheMarkerScanSeparatesEmptyFromUnanswerable:
             now += seconds
 
         monkeypatch.setattr(process_tree.subprocess, "run", run)
+        # A shim rather than a patch on ``time`` itself, which pytest and
+        # asyncio read as well.
         monkeypatch.setattr(
             process_tree, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep)
         )
@@ -2134,6 +2245,12 @@ class TestTheMarkerScanSeparatesEmptyFromUnanswerable:
             process_tree, "_posix_process_rows", lambda _deadline=None: {}
         )
         monkeypatch.setattr(os, "getpgrp", lambda: 100)
+        # A shim rather than a patch on the real module: ``process_tree.time``
+        # *is* ``time``, so replacing ``monotonic`` there hands a scripted clock
+        # to pytest and asyncio as well and the run never ends.
+        #
+        # Only the poll pause moves this clock, so the drain polls for its
+        # whole budget however often it reads the time.
         now = 0.0
 
         def sleep(seconds: float) -> None:
@@ -2182,10 +2299,21 @@ class TestTheMarkerScanSeparatesEmptyFromUnanswerable:
         Linux reads ``/proc`` and cannot be inconclusive; everywhere else this
         is the one assertion that ``ps`` is where the code looks for it and
         speaks the flags it is given.
+
+        A loaded host can hold ``ps`` past the scan's bound, and the scan then
+        rightly answers inconclusive. So the scan is asked again within the
+        drain's own budget, the way a drain would ask it; a ``ps`` that never
+        answers still fails at the deadline.
         """
-        assert process_tree._scan_marked_posix_processes(secrets.token_hex(32)) == (
-            process_tree._MarkerScan((), True)
-        )
+        marker = secrets.token_hex(32)
+        deadline = time.monotonic() + process_tree._MARKER_DRAIN_SECONDS
+        while True:
+            answer = process_tree._scan_marked_posix_processes(marker)
+            if answer.conclusive:
+                break
+            assert time.monotonic() < deadline, "the platform scan never answered"
+            time.sleep(process_tree._JOB_POLL_SECONDS)
+        assert answer == process_tree._MarkerScan((), True)
 
 
 @_POSIX_ONLY
@@ -2209,28 +2337,41 @@ def test_marker_drain_buries_a_group_whose_leader_already_exited():
         "print(child.pid, flush=True)\n"
     )
 
+    leaders: list[subprocess.Popen[bytes]] = []
+    children: list[int] = []
+
     def launch(marker: str) -> tuple[int, int]:
         environment = dict(os.environ)
         environment[process_tree._BROWSER_PROCESS_MARKER] = marker
         leader = subprocess.Popen(
             [sys.executable, "-c", leader_code],
             stdout=subprocess.PIPE,
-            text=True,
             start_new_session=True,
             env=environment,
         )
-        assert leader.stdout is not None
-        child_pid = int(leader.stdout.readline())
+        leaders.append(leader)
+        child_pid = int(_first_line(leader))
+        children.append(child_pid)
         # The leader exits at once, exactly as it does once Patchright has
         # closed the browser it spawned; its group outlives it.
         assert leader.wait(timeout=30) == 0
         return leader.pid, child_pid
 
-    closing_group, closing_child = launch(closing)
-    surviving_group, surviving_child = launch(surviving)
+    def register(marker: str, group: int) -> None:
+        # Setup, before anything is drained: a scan that runs past its
+        # snapshot bound registers nothing, so ask again until it has.
+        deadline = time.monotonic() + 30.0
+        while group not in process_tree._registered_posix_groups:
+            assert time.monotonic() < deadline, "the scan never registered the group"
+            process_tree.remember_detached_process_groups(marker)
+            if group not in process_tree._registered_posix_groups:
+                time.sleep(process_tree._JOB_POLL_SECONDS)
+
     try:
-        process_tree.remember_detached_process_groups(closing)
-        process_tree.remember_detached_process_groups(surviving)
+        closing_group, closing_child = launch(closing)
+        surviving_group, surviving_child = launch(surviving)
+        register(closing, closing_group)
+        register(surviving, surviving_group)
         registration = process_tree._registered_posix_groups[closing_group]
         assert registration.proved_markers == {closing}
 
@@ -2244,17 +2385,38 @@ def test_marker_drain_buries_a_group_whose_leader_already_exited():
     finally:
         for marker in (closing, surviving):
             process_tree._registered_browser_markers.discard(marker)
-        for group in (closing_group, surviving_group):
-            process_tree._registered_posix_groups.pop(group, None)
-        for pid in (closing_child, surviving_child):
-            if _alive(pid):
-                os.kill(pid, signal.SIGKILL)
-        assert _wait_gone(closing_child, surviving_child)
+        for leader in leaders:
+            process_tree._registered_posix_groups.pop(leader.pid, None)
+            # Only while the unreaped leader still holds its id is the group
+            # surely ours; once it is reaped the children are killed by pid.
+            if leader.poll() is None:
+                with contextlib.suppress(OSError):
+                    os.killpg(leader.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                leader.wait(timeout=5)
+            if leader.stdout is not None:
+                leader.stdout.close()
+        for pid in children:
+            if _liveness(pid) is not False:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+        assert _wait_gone(*children)
 
 
 def _a_buried_browser_job() -> Any:
     """A per-launch Job that already proved itself empty and let its handle go."""
     return cast(Any, SimpleNamespace(closed=True, drained=True))
+
+
+def _modelled_pids(count: int) -> list[int]:
+    """Ids for the processes a Win32 double models, none of them this one.
+
+    The drain spares ``os.getpid()`` by design, so a fixed constant such as 700
+    could collide with the worker running the test and take the exclusion
+    branch instead of the one under test. Only the doubles ever see these.
+    """
+    current = os.getpid()
+    return [current + offset for offset in range(1, count + 1)]
 
 
 def test_windows_marker_drain_spares_the_owner_and_its_other_jobs(
@@ -2270,7 +2432,8 @@ def test_windows_marker_drain_spares_the_owner_and_its_other_jobs(
     sit and where any concurrent browser launch now sits too.
     """
     current = os.getpid()
-    queries = iter([(current, 700, 800), (current, 800)])
+    browser, installer = _modelled_pids(2)
+    queries = iter([(current, browser, installer), (current, installer)])
     terminated: list[int] = []
 
     class ProcessHandle:
@@ -2304,7 +2467,7 @@ def test_windows_marker_drain_spares_the_owner_and_its_other_jobs(
         @staticmethod
         def IsProcessInJob(handle: ProcessHandle, job: Any) -> bool:
             if job == "installer-job":
-                return handle.process == 800
+                return handle.process == installer
             return True
 
     monkeypatch.setattr(process_tree, "_IS_WINDOWS", True)
@@ -2325,13 +2488,14 @@ def test_windows_marker_drain_spares_the_owner_and_its_other_jobs(
         )
         is True
     )
-    assert terminated == [700]
+    assert terminated == [browser]
 
 
 def test_windows_marker_drain_reports_a_member_that_stays(
     monkeypatch: pytest.MonkeyPatch,
 ):
     current = os.getpid()
+    (member,) = _modelled_pids(1)
     terminated: list[int] = []
 
     class ProcessHandle:
@@ -2359,7 +2523,7 @@ def test_windows_marker_drain_reports_a_member_that_stays(
 
         @staticmethod
         def QueryInformationJobObject(handle: int, information: int) -> tuple[int, ...]:
-            return (current, 700)
+            return (current, member)
 
         @staticmethod
         def IsProcessInJob(handle: ProcessHandle, job: Any) -> bool:
@@ -2379,21 +2543,21 @@ def test_windows_marker_drain_reports_a_member_that_stays(
         )
         is False
     )
-    assert terminated == [700]
+    assert terminated == [member]
 
 
 @pytest.mark.parametrize(
-    ("installer", "terminated_expected", "proved_expected"),
+    ("installer", "ended_expected", "proved_expected"),
     [
-        ("claims", [], True),
-        ("raises", [], False),
-        ("declines", [700], True),
+        ("claims", False, True),
+        ("raises", False, False),
+        ("declines", True, True),
     ],
 )
 def test_windows_marker_drain_ends_only_a_member_every_held_job_declined(
     monkeypatch: pytest.MonkeyPatch,
     installer: str,
-    terminated_expected: list[int],
+    ended_expected: bool,
     proved_expected: bool,
 ):
     """Membership in another held Job is a three-way answer.
@@ -2405,6 +2569,7 @@ def test_windows_marker_drain_ends_only_a_member_every_held_job_declined(
     unproven at its deadline. Only a member every held Job declined is ended.
     """
     current = os.getpid()
+    (member,) = _modelled_pids(1)
     terminated: list[int] = []
     asked: list[str] = []
     clock = SimpleNamespace(now=0.0)
@@ -2435,7 +2600,7 @@ def test_windows_marker_drain_ends_only_a_member_every_held_job_declined(
         @staticmethod
         def QueryInformationJobObject(handle: int, information: int) -> tuple[int, ...]:
             # The member leaves the Job only if something terminates it.
-            return (current,) if terminated else (current, 700)
+            return (current,) if terminated else (current, member)
 
         @staticmethod
         def IsProcessInJob(handle: ProcessHandle, job: Any) -> bool:
@@ -2477,7 +2642,7 @@ def test_windows_marker_drain_ends_only_a_member_every_held_job_declined(
         pytest.fail("the installer Job was never asked about the member")
     if installer != "claims" and "launch-job" not in asked:
         pytest.fail("the other held Job was never asked about the member")
-    assert terminated == terminated_expected
+    assert terminated == ([member] if ended_expected else [])
     assert proved is proved_expected
 
 
@@ -2528,7 +2693,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from linkedin_mcp_server import daemon_owner, process_tree
+from linkedin_mcp_server import process_tree
+from linkedin_mcp_server.daemon import owner as daemon_owner
 
 child = subprocess.Popen(
     [sys.executable, "-c", "import time; time.sleep(600)"],
@@ -2557,6 +2723,10 @@ daemon_owner._exit_hard(None)
         text=True,
     )
     try:
+        # A deadline, not a count of polls: the child imports the daemon before
+        # it starts anything, which a loaded host stretches to seconds (see
+        # docs/daemon-measurements.md). The marker is checked again once an
+        # exit is seen, because the child exits right after writing it.
         deadline = time.monotonic() + 30.0
         while not marker.exists():
             if process.poll() is not None and not marker.exists():
@@ -2577,7 +2747,7 @@ daemon_owner._exit_hard(None)
             os.killpg(process.pid, signal.SIGKILL)
             process.wait(timeout=30)
         descendant_pid = locals().get("descendant_pid")
-        if isinstance(descendant_pid, int) and _alive(descendant_pid):
+        if isinstance(descendant_pid, int) and _liveness(descendant_pid) is not False:
             os.kill(descendant_pid, signal.SIGKILL)
 
 
@@ -2643,11 +2813,18 @@ def test_crash_guardian_requires_a_quiet_interval_after_an_empty_scan(
 def test_crash_guardian_scan_waits_for_a_ps_slowed_by_load(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """A slow ``ps`` still answers, and the guardian has to wait for it."""
+    """A slow ``ps`` still answers, and the guardian has to wait for it.
+
+    A scan cut off by its bound is asked again, so a bound that a loaded host's
+    ``ps`` keeps exceeding never lets the drain see the browser at all: the
+    profile stays held and the browser keeps running.
+    """
     answers_after = 3.0
     rows = b"  902   902 /chromium LINKEDIN_MCP_BROWSER_PROCESS_MARKER=marker\n"
 
     def run(*_args: Any, timeout: float, **_kwargs: Any) -> Any:
+        # What `subprocess.run` does with a child that needs longer than it is
+        # given, without spending the seconds.
         if timeout < answers_after:
             raise subprocess.TimeoutExpired(cmd="ps", timeout=timeout)
         return SimpleNamespace(stdout=rows)
@@ -2663,8 +2840,11 @@ def test_crash_guardian_holds_profile_until_detached_browser_is_gone(
     tmp_path: Path,
 ):
     auth_root = tmp_path / "auth"
+    marker = secrets.token_hex(32)
+    browser_marker = secrets.token_hex(32)
     script = r"""
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -2682,7 +2862,12 @@ auth_root.mkdir(parents=True)
 lease = ProfileLease(auth_root)
 assert lease.try_acquire()
 start_browser_guardian(lease.guardian_fd())
+# The test chooses the browser's marker value, so its teardown finds the
+# browser even if this owner stalls before reporting it. Sized as asked, so a
+# production marker of the wrong length still fails the assert below.
+secrets.token_hex = lambda nbytes: sys.argv[2][: 2 * nbytes]
 marker, marker_environment = new_browser_process_marker()
+assert marker == sys.argv[2]
 environment = dict(os.environ)
 environment.update(marker_environment)
 browser = subprocess.Popen(
@@ -2698,31 +2883,24 @@ print(os.getpid(), browser.pid, flush=True)
 time.sleep(600)
 """
     process = subprocess.Popen(
-        [sys.executable, "-c", script, str(auth_root)],
+        [sys.executable, "-c", script, str(auth_root), browser_marker],
         cwd=_REPO_ROOT,
         start_new_session=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        env=_marked_environment(marker),
     )
     contender = None
-    browser_pid: int | None = None
     try:
-        assert process.stdout is not None
-        reported_owner, browser_pid = map(int, process.stdout.readline().split())
+        reported_owner, browser_pid = map(int, _first_line(process).split())
         assert reported_owner == process.pid
         os.kill(process.pid, signal.SIGKILL)
         assert process.wait(timeout=30) == -signal.SIGKILL
 
         contender = ProfileLease(auth_root)
-        acquired = False
-        for _ in range(500):
-            if contender.try_acquire():
-                acquired = True
-                assert not _alive(browser_pid)
-                break
-            time.sleep(0.01)
-        assert acquired
+        _acquire_within(contender)
+        assert not _alive(browser_pid)
         assert _wait_gone(browser_pid)
     finally:
         if contender is not None:
@@ -2730,31 +2908,42 @@ time.sleep(600)
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait(timeout=30)
-        if browser_pid is not None and _alive(browser_pid):
-            os.killpg(browser_pid, signal.SIGKILL)
+        _end_marked(marker, browser_marker)
 
 
 @_POSIX_ONLY
 def test_crash_guardian_stops_a_driver_before_its_delayed_browser_launch(
     tmp_path: Path,
 ):
+    # The driver is unmarked, like the Node driver, and hands the marker only to
+    # the browser it launches. It launches once the test holds the profile
+    # again: the latest a surviving driver could, ordered by the lease rather
+    # than by a wall-clock delay that a loaded scheduler can outlast.
     auth_root = tmp_path / "auth"
+    marker = secrets.token_hex(32)
+    browser_marker = secrets.token_hex(32)
+    go = tmp_path / "launch"
     launched = tmp_path / "browser-pid"
     driver_code = r"""
+import json
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-time.sleep(0.25)
+go = Path(sys.argv[2])
+while not go.exists():
+    time.sleep(0.01)
+environment = dict(os.environ)
+environment.update(json.loads(sys.argv[3]))
 browser = subprocess.Popen(
     [sys.executable, "-c", "import time; time.sleep(600)"],
     stdin=subprocess.DEVNULL,
     stdout=subprocess.DEVNULL,
     stderr=subprocess.DEVNULL,
     start_new_session=True,
-    env=dict(os.environ),
+    env=environment,
 )
 marker = Path(sys.argv[1])
 partial = marker.with_name(marker.name + ".partial")
@@ -2763,7 +2952,9 @@ partial.replace(marker)
 time.sleep(600)
 """
     owner_code = r"""
+import json
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -2780,43 +2971,56 @@ auth_root.mkdir(parents=True)
 lease = ProfileLease(auth_root)
 assert lease.try_acquire()
 start_browser_guardian(lease.guardian_fd())
-_marker, marker_environment = new_browser_process_marker()
-environment = dict(os.environ)
-environment.update(marker_environment)
+# The test chooses the browser's marker value, so its teardown finds the
+# browser even if this owner stalls before reporting it. Sized as asked, so a
+# production marker of the wrong length still fails the assert below.
+secrets.token_hex = lambda nbytes: sys.argv[5][: 2 * nbytes]
+marker, marker_environment = new_browser_process_marker()
+assert marker == sys.argv[5]
 driver = subprocess.Popen(
-    [sys.executable, "-c", sys.argv[3], sys.argv[2]],
+    [
+        sys.executable,
+        "-c",
+        sys.argv[4],
+        sys.argv[2],
+        sys.argv[3],
+        json.dumps(marker_environment),
+    ],
     stdin=subprocess.DEVNULL,
     stdout=subprocess.DEVNULL,
     stderr=subprocess.DEVNULL,
-    env=environment,
 )
 print(os.getpid(), driver.pid, flush=True)
 time.sleep(600)
 """
     process = subprocess.Popen(
-        [sys.executable, "-c", owner_code, str(auth_root), str(launched), driver_code],
+        [
+            sys.executable,
+            "-c",
+            owner_code,
+            str(auth_root),
+            str(launched),
+            str(go),
+            driver_code,
+            browser_marker,
+        ],
         cwd=_REPO_ROOT,
         start_new_session=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        env=_marked_environment(marker),
     )
     contender = None
-    driver_pid: int | None = None
     try:
-        assert process.stdout is not None
-        reported_owner, driver_pid = map(int, process.stdout.readline().split())
+        reported_owner, driver_pid = map(int, _first_line(process).split())
         assert reported_owner == process.pid
         os.kill(process.pid, signal.SIGKILL)
         assert process.wait(timeout=30) == -signal.SIGKILL
 
         contender = ProfileLease(auth_root)
-        for _ in range(500):
-            if contender.try_acquire():
-                break
-            time.sleep(0.01)
-        else:
-            pytest.fail("the crash guardian did not release the profile")
+        _acquire_within(contender)
+        go.touch()
         assert _wait_gone(driver_pid)
         assert not launched.exists()
     finally:
@@ -2825,12 +3029,7 @@ time.sleep(600)
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait(timeout=30)
-        if driver_pid is not None and _alive(driver_pid):
-            os.kill(driver_pid, signal.SIGKILL)
-        if launched.exists():
-            browser_pid = int(launched.read_text())
-            if _alive(browser_pid):
-                os.killpg(browser_pid, signal.SIGKILL)
+        _end_marked(marker, browser_marker)
 
 
 @_POSIX_ONLY
@@ -2868,7 +3067,14 @@ print(browser.pid, flush=True)
     browser_pid = int(driver.stdout.readline())
     driver.wait(timeout=30)
     try:
-        process_tree.remember_detached_process_groups(marker)
+        # Setup: a scan that runs past its snapshot bound registers nothing,
+        # so ask again, bounded, until it has.
+        deadline = time.monotonic() + 30.0
+        while browser_pid not in process_tree._registered_posix_groups:
+            assert time.monotonic() < deadline, "the scan never registered the group"
+            process_tree.remember_detached_process_groups(marker)
+            if browser_pid not in process_tree._registered_posix_groups:
+                time.sleep(process_tree._JOB_POLL_SECONDS)
         registration = process_tree._registered_posix_groups[browser_pid]
         assert marker in process_tree._registered_browser_markers
         assert registration.members[browser_pid] == process_tree._kernel_start_identity(
@@ -2877,13 +3083,19 @@ print(browser.pid, flush=True)
     finally:
         process_tree._registered_browser_markers.discard(marker)
         process_tree._registered_posix_groups.pop(browser_pid, None)
-        if _alive(browser_pid):
-            os.killpg(browser_pid, signal.SIGKILL)
+        if _liveness(browser_pid) is not False:
+            with contextlib.suppress(OSError):
+                os.killpg(browser_pid, signal.SIGKILL)
         assert _wait_gone(browser_pid)
 
 
 class _OwnerJobWindows:
-    """The Win32 an owner's adoption and its later drains both see."""
+    """The Win32 an owner's adoption and its later drains both see.
+
+    One named Job whose members are ids with creation times; a terminated
+    member leaves it, as on Windows. It stands for ``win32api``, ``win32con``,
+    ``win32job`` and ``win32process`` at once, whose names do not overlap.
+    """
 
     JOB_OBJECT_QUERY = 4
     JobObjectBasicProcessIdList = 3
@@ -2908,6 +3120,7 @@ class _OwnerJobWindows:
         return tuple(self.members)
 
     def OpenProcess(self, _access: int, _inherit: bool, pid: int) -> Any:
+        # The handle names the process holding the id when it was opened.
         return SimpleNamespace(pid=pid, created=self.members[pid], Close=lambda: None)
 
     def GetProcessTimes(self, handle: Any) -> dict[str, float]:
@@ -2919,20 +3132,32 @@ class _OwnerJobWindows:
             del self.members[handle.pid]
 
 
+#: The adopted Job as Windows CI listed it under a venv: the gate's launcher,
+#: the gate, its console host, this owner's launcher and this owner.
 _GATE_LAUNCHER, _GATE, _CONSOLE, _OWNER_LAUNCHER, _OWNER = 3972, 8768, 6228, 7292, 6648
 
 
 @pytest.mark.parametrize(
     "joined",
     [
+        # A browser process that got past its own launch Job.
         pytest.param({700: 50.0}, id="escapee"),
+        # The console host exited after adoption and its id went to a browser
+        # process: the same id, a later creation time.
         pytest.param({_CONSOLE: 51.0}, id="reused-id"),
     ],
 )
 def test_a_drain_after_adoption_ends_only_what_joined_the_owner_job_later(
     monkeypatch: pytest.MonkeyPatch, joined: dict[int, float]
 ):
-    """Everything the owner's Job held at adoption outlives a browser close."""
+    """Everything the owner's Job held at adoption outlives a browser close.
+
+    Not only the parent: under a venv the parent is the owner's own launcher,
+    and the gate, its launcher and its console host sit above it. Ending them
+    costs the frontend this owner's exit status, and on Windows CI the owner's
+    next browser start then failed. What joined later is a browser's and goes,
+    including a process that inherited an infrastructure id.
+    """
     windows = _OwnerJobWindows(
         {
             _GATE_LAUNCHER: 1.0,
@@ -2984,7 +3209,8 @@ def test_adopted_windows_job_revalidates_process_membership(
     monkeypatch: pytest.MonkeyPatch,
 ):
     current = os.getpid()
-    queries = iter([(current, 700), (current,)])
+    (outsider,) = _modelled_pids(1)
+    queries = iter([(current, outsider), (current,)])
     terminated: list[int] = []
 
     class ProcessHandle:
@@ -3053,7 +3279,7 @@ import subprocess
 import sys
 import threading
 
-from linkedin_mcp_server import daemon_owner
+from linkedin_mcp_server.daemon import owner as daemon_owner
 from linkedin_mcp_server.process_tree import WindowsJob
 
 name = sys.argv[1]
@@ -3144,7 +3370,7 @@ daemon_owner._exit_hard(None)
                 process.kill()
                 process.wait(timeout=30)
             for pid in (owner_pid, descendant_pid):
-                if isinstance(pid, int) and _alive(pid):
+                if isinstance(pid, int) and _liveness(pid) is not False:
                     subprocess.run(
                         ["taskkill", "/PID", str(pid), "/T", "/F"],
                         check=False,
@@ -3208,21 +3434,19 @@ print(os.getpid(), child.pid, file=control, flush=True)
                 process.kill()
                 process.wait(timeout=30)
             for pid in (target_pid, descendant_pid):
-                if isinstance(pid, int) and _alive(pid):
+                if isinstance(pid, int) and _liveness(pid) is not False:
                     subprocess.run(
                         ["taskkill", "/PID", str(pid), "/T", "/F"],
                         check=False,
                     )
 
     @_WINDOWS_ONLY
-    async def test_asyncio_assignment_uses_the_real_popen_handle(self, tmp_path: Path):
-        marker = tmp_path / "asyncio-members.txt"
+    async def test_asyncio_assignment_uses_the_real_popen_handle(self):
         script = r"""
 import os
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 child = subprocess.Popen(
     [sys.executable, "-c", "import time; time.sleep(600)"],
@@ -3230,24 +3454,15 @@ child = subprocess.Popen(
     stdout=subprocess.DEVNULL,
     stderr=subprocess.DEVNULL,
 )
-# Through a rename, for the reason given at the detached-group fixture
-# above: existence has to imply the whole line. Measured on Windows CI,
-# where the reader saw the file between its creation and its content and
-# failed unpacking two pids out of nothing.
-marker = Path(sys.argv[1])
-partial = marker.with_name(marker.name + ".partial")
-partial.write_text(f"{os.getpid()} {child.pid}")
-partial.replace(marker)
+print(os.getpid(), child.pid, flush=True)
 time.sleep(600)
 """
         job = process_tree.WindowsJob.anonymous()
         nonce = process_tree.release_nonce()
         process = await asyncio.create_subprocess_exec(
-            *process_tree.windows_gate_command(
-                [sys.executable, "-c", script, str(marker)], nonce
-            ),
+            *process_tree.windows_gate_command([sys.executable, "-c", script], nonce),
             stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
         from linkedin_mcp_server import bootstrap
@@ -3270,23 +3485,15 @@ time.sleep(600)
             process_tree.release_windows_gate(process.stdin, nonce)
             await process.stdin.drain()
 
-            for _ in range(500):
-                if marker.exists():
-                    break
-                if process.returncode is not None:
-                    stderr = (
-                        await process.stderr.read()
-                        if process.stderr is not None
-                        else b""
-                    )
-                    pytest.fail(
-                        "the assigned target exited before creating descendants: "
-                        f"stderr={stderr!r}"
-                    )
-                await asyncio.sleep(0.01)
-            else:
-                pytest.fail("the assigned target did not create its descendants")
-            target_pid, descendant_pid = map(int, marker.read_text().split())
+            assert process.stdout is not None and process.stderr is not None
+            line = await asyncio.wait_for(process.stdout.readline(), timeout=30)
+            if not line:
+                stderr = await process.stderr.read()
+                pytest.fail(
+                    "the assigned target exited before creating descendants: "
+                    f"stderr={stderr!r}"
+                )
+            target_pid, descendant_pid = map(int, line.split())
 
             deadline = asyncio.get_running_loop().time() + 30
             await asyncio.shield(bootstrap._assigned_windows_cleanup(managed, deadline))
@@ -3305,7 +3512,7 @@ time.sleep(600)
                     await asyncio.wait_for(process.wait(), timeout=5)
                 job.close()
             for pid in (target_pid, descendant_pid):
-                if isinstance(pid, int) and _alive(pid):
+                if isinstance(pid, int) and _liveness(pid) is not False:
                     subprocess.run(
                         ["taskkill", "/PID", str(pid), "/T", "/F"],
                         check=False,
@@ -3555,14 +3762,6 @@ class TestTheBrowserLaunchJob:
         with pytest.raises(process_tree.ProcessTreeError, match="no driver process"):
             process_tree._patchright_driver_process(SimpleNamespace())
 
-    def test_the_driver_is_found_in_the_patchright_1_66_layout(self):
-        process = object()
-        client = SimpleNamespace(_transport=SimpleNamespace(_proc=process))
-        stop = SimpleNamespace(__self__=SimpleNamespace(_client=client))
-        playwright = SimpleNamespace(stop=stop)
-
-        assert process_tree._patchright_driver_process(playwright) is process
-
     def test_a_drained_job_is_ended_and_its_handle_released(
         self, monkeypatch: pytest.MonkeyPatch
     ):
@@ -3640,8 +3839,8 @@ class TestTheBrowserLaunchJob:
 async def test_the_patchright_driver_process_is_a_popen_this_module_can_assign():
     """The dependency shape the Windows containment is built on, measured.
 
-    The launch job reaches into Patchright's private transport and then
-    into asyncio's
+    Everything above this line reaches into patchright privates
+    (``_impl_obj._connection._transport._proc``) and then into asyncio's
     (``_transport.get_extra_info("subprocess")``). A hand-written double for
     either would freeze an assumption rather than check one, so this draws the
     real driver and compares what came back.

@@ -16,8 +16,7 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.tools.base import Tool
 
-from linkedin_mcp_server import account_safety
-from linkedin_mcp_server import __version__
+from linkedin_mcp_server import __version__, account_safety
 from linkedin_mcp_server.authentication import get_authentication_source
 from linkedin_mcp_server.bootstrap import (
     SetupState,
@@ -64,7 +63,7 @@ def _session_auth_ready(profile_dir: Path) -> bool:
         return False
     try:
         return bool(get_authentication_source())
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
 

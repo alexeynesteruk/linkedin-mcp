@@ -13,10 +13,8 @@ from fastmcp import Context, FastMCP
 from pydantic import Field
 
 from linkedin_mcp_server.config.schema import DEFAULT_TOOL_TIMEOUT_SECONDS
-from linkedin_mcp_server.core.exceptions import AuthenticationError
-from linkedin_mcp_server.dependencies import get_ready_extractor, handle_auth_error
-from linkedin_mcp_server.error_handler import raise_tool_error
-from linkedin_mcp_server.scraping.identifiers import normalize_person_identifier
+from linkedin_mcp_server.dependencies import get_ready_extractor, tool_errors
+from linkedin_mcp_server.linkedin.identifiers import normalize_person_identifier
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +30,7 @@ def register_network_tools(
         annotations={"readOnlyHint": True, "openWorldHint": True},
         tags={"network", "scraping"},
     )
+    @tool_errors
     async def get_pending_invitations(
         ctx: Context,
         limit: Annotated[int, Field(ge=1, le=100)] = 20,
@@ -58,29 +57,18 @@ def register_network_tools(
             references (inviter or invitee profiles) and section_errors. An
             empty sections dict with no error means there are none pending.
         """
-        try:
-            extractor = await get_ready_extractor(
-                ctx, tool_name="get_pending_invitations"
-            )
-            logger.info("Fetching pending invitations (kind=%s, limit=%d)", kind, limit)
+        extractor = await get_ready_extractor(ctx, tool_name="get_pending_invitations")
+        logger.info("Fetching pending invitations (kind=%s, limit=%d)", kind, limit)
 
-            await ctx.report_progress(
-                progress=0, total=100, message=f"Loading {kind} invitations"
-            )
+        await ctx.report_progress(
+            progress=0, total=100, message=f"Loading {kind} invitations"
+        )
 
-            result = await extractor.get_pending_invitations(limit=limit, kind=kind)
+        result = await extractor.get_pending_invitations(limit=limit, kind=kind)
 
-            await ctx.report_progress(progress=100, total=100, message="Complete")
+        await ctx.report_progress(progress=100, total=100, message="Complete")
 
-            return result
-
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "get_pending_invitations")
-        except Exception as e:
-            raise_tool_error(e, "get_pending_invitations")  # NoReturn
+        return result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -88,6 +76,7 @@ def register_network_tools(
         annotations={"destructiveHint": True, "openWorldHint": True},
         tags={"network", "actions"},
     )
+    @tool_errors
     async def withdraw_invitation(
         linkedin_username: str,
         ctx: Context,
@@ -117,25 +106,16 @@ def register_network_tools(
             than the page: the browser process went away with the call in
             flight. Check the profile before calling again.
         """
-        try:
-            linkedin_username = normalize_person_identifier(linkedin_username)
-            extractor = await get_ready_extractor(ctx, tool_name="withdraw_invitation")
-            logger.info("Withdrawing invitation")
+        linkedin_username = normalize_person_identifier(linkedin_username)
+        extractor = await get_ready_extractor(ctx, tool_name="withdraw_invitation")
+        logger.info("Withdrawing invitation")
 
-            await ctx.report_progress(
-                progress=0, total=100, message="Starting LinkedIn withdrawal flow"
-            )
+        await ctx.report_progress(
+            progress=0, total=100, message="Starting LinkedIn withdrawal flow"
+        )
 
-            result = await extractor.withdraw_invitation(linkedin_username)
+        result = await extractor.withdraw_invitation(linkedin_username)
 
-            await ctx.report_progress(progress=100, total=100, message="Complete")
+        await ctx.report_progress(progress=100, total=100, message="Complete")
 
-            return result
-
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "withdraw_invitation")
-        except Exception as e:
-            raise_tool_error(e, "withdraw_invitation")  # NoReturn
+        return result

@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import subprocess
 import sys
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,7 +23,7 @@ def test_navigation_leaf_import_does_not_load_browser_lifecycle_modules():
     _run_isolated(
         """
 import sys
-import linkedin_mcp_server.scraping.navigation
+import linkedin_mcp_server.linkedin.navigation
 
 loaded = set(sys.modules)
 forbidden = {

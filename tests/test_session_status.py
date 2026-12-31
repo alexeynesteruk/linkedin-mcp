@@ -14,11 +14,11 @@ import linkedin_mcp_server.server as server_module
 from linkedin_mcp_server.config import get_config
 from linkedin_mcp_server.core.browser import BrowserManager
 from linkedin_mcp_server.core.exceptions import AccountRestrictedError, RateLimitError
+from linkedin_mcp_server.drivers import browser as driver
 from linkedin_mcp_server.exceptions import (
     AuthenticationInProgressError,
     BrowserSetupFailedError,
 )
-from linkedin_mcp_server.drivers import browser as driver
 from linkedin_mcp_server.profile_lease import ProfileLease
 from linkedin_mcp_server.server import create_mcp_server
 from linkedin_mcp_server.session_state import (
@@ -43,6 +43,7 @@ def quiet_lifespan(monkeypatch):
         "start_background_browser_setup_if_needed",
         "watch_for_handoff_requests",
         "stop_background_browser_setup",
+        "stop_login",
         "close_browser",
     ):
         monkeypatch.setattr(server_module, name, AsyncMock())
@@ -165,19 +166,6 @@ async def test_it_answers_while_another_call_holds_the_browser(
     assert status.structured_content["browser"]["calls_in_flight"] == 1
 
 
-async def test_status_alias_never_acquires_the_browser_or_checks_for_updates(
-    quiet_lifespan, monkeypatch, forbid_effects
-):
-    monkeypatch.setenv("LINKEDIN_MCP_TOOL_ALIASES", "true")
-    server = create_mcp_server()
-    forbid_effects()
-
-    async with Client(server) as client:
-        result = await client.call_tool("linkedin_get_session_status", {})
-
-    assert result.structured_content["scope"] == "serving_process"
-
-
 async def test_asking_does_not_reset_the_idle_clock(server, monkeypatch):
     ended = time.monotonic() - 42.0
     monkeypatch.setattr(driver, "_last_activity", ended)
@@ -253,6 +241,8 @@ def forbid_effects(monkeypatch):
         for name in (
             "linkedin_mcp_server.update_check.prime_from_cache",
             "linkedin_mcp_server.update_check.refresh_latest_version",
+            "linkedin_mcp_server.daemon.auth_repair.start_sign_in",
+            "linkedin_mcp_server.daemon.auth_repair.wait_for_sign_in",
         ):
             trap = MagicMock(side_effect=AssertionError(f"status invoked {name}"))
             patcher.setattr(name, trap)
@@ -392,7 +382,6 @@ async def test_status_preserves_the_next_setup_failure(server, monkeypatch, canc
 
 
 @pytest.mark.parametrize("kind", ["login", "import"])
-@pytest.mark.usefixtures("host_runtime")
 async def test_status_preserves_restriction_for_the_next_ordinary_call(
     server, monkeypatch, kind
 ):
@@ -414,7 +403,6 @@ async def test_status_preserves_restriction_for_the_next_ordinary_call(
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
-@pytest.mark.usefixtures("host_runtime")
 async def test_status_preserves_previous_login_failure_in_the_retry(
     server, monkeypatch, cancelled
 ):
@@ -474,33 +462,24 @@ async def test_replacement_generation_does_not_consume_quiescence(
     assert bootstrap._auth_quiescent_generation == old.login_generation
 
 
-def _healthy_browser() -> tuple[BrowserManager, MagicMock]:
-    browser = BrowserManager()
-    page = MagicMock()
-    page.is_closed.return_value = False
-    context = MagicMock()
-    context.browser = None
-    browser._page = page
-    browser._context = context
-    return browser, page
-
-
-async def test_known_loss_is_reported_without_draining_the_browser(
+async def test_known_crash_is_reported_without_draining_the_browser(
     server, forbid_effects, monkeypatch
 ):
-    browser, page = _healthy_browser()
+    browser = BrowserManager()
+    page = MagicMock()
+    browser._page = page
     monkeypatch.setattr(driver, "_browser", browser)
     forbid_effects()
-    assert (await _status(server))["browser"]["page_lost"] is False
-    closed_calls = page.is_closed.call_count
-    browser._lost = "the page crashed"
+    assert (await _status(server))["browser"]["page_crashed"] is False
+    browser._note_page_crash(page)
 
     status = await _status(server)
 
     assert status["browser"]["manager_present"] is True
-    assert status["browser"]["page_lost"] is True
+    assert status["browser"]["page_crashed"] is True
     assert driver._browser is browser
-    assert page.is_closed.call_count == closed_calls
+    page.assert_not_called()
+    assert page.mock_calls == []
 
 
 @pytest.mark.parametrize("confirmed", [False, True])
@@ -536,10 +515,151 @@ async def test_closing_and_unconfirmed_close_keep_lease_evidence(
 
     status = (await _status(server))["browser"]
     assert status["manager_present"] is False
-    assert status["page_lost"] is None
+    assert status["page_crashed"] is None
     assert status["lifecycle_busy"] is False
     assert status["lease_retained"] is (not confirmed)
     assert lease.held is (not confirmed)
+
+
+@pytest.mark.parametrize("quiescent", [False, True])
+async def test_authenticated_proxy_status_bypasses_browser_work_not_owner_admission(
+    quiet_lifespan, monkeypatch, forbid_effects, quiescent
+):
+    from linkedin_mcp_server import __version__, update_check
+    from linkedin_mcp_server.daemon import owner
+    from linkedin_mcp_server.daemon.descriptor import build, new_instance_id, new_token
+    from linkedin_mcp_server.daemon.discovery import Attachment
+    from linkedin_mcp_server.daemon.liveness import get_liveness
+    from linkedin_mcp_server.daemon.proxy import DaemonProxyBackend
+    from linkedin_mcp_server.server_role import (
+        ServerRole,
+        reset_process_role_for_testing,
+    )
+
+    # Real loopback transport is required; every non-loopback destination is refused.
+    connect, resolve = socket.socket.connect, socket.getaddrinfo
+    connections = []
+
+    def loopback_only(sock, address):
+        assert address[0] == "127.0.0.1"
+        connections.append(address)
+        return connect(sock, address)
+
+    def resolve_loopback(host, *args, **kwargs):
+        assert host in ("127.0.0.1", b"127.0.0.1")
+        return resolve(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket.socket, "connect", loopback_only)
+    monkeypatch.setattr(socket, "getaddrinfo", resolve_loopback)
+    monkeypatch.setattr(update_check, "prime_from_cache", MagicMock())
+    monkeypatch.setattr(update_check, "refresh_latest_version", AsyncMock())
+    profile = get_source_profile_dir()
+    config = get_config()
+    config.server.tool_timeout_seconds = 10
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(64)
+    port = listener.getsockname()[1]
+    token = new_token()
+    attachment = Attachment(
+        descriptor=build(
+            instance_id=new_instance_id(),
+            package_version=__version__,
+            runtime_id=get_runtime_id(),
+            profile=profile,
+            host="127.0.0.1",
+            port=port,
+            path="/mcp",
+            token=token,
+            config=config,
+            log_path=profile.parent / "owner.log",
+        ),
+        token=token,
+    )
+    backend = DaemonProxyBackend(
+        attachment=attachment,
+        auth_root=profile.parent,
+        profile=profile,
+        config=config,
+    )
+    frontend = create_mcp_server(
+        role=ServerRole.PROXY, proxy_backend=backend, tool_timeout=10
+    )
+    # Both servers share this test interpreter, but only the owner executes local tools.
+    reset_process_role_for_testing()
+    liveness = get_liveness()
+    liveness.serving_as(attachment.descriptor.instance_id)
+    serving_owner = owner.create_owner_server(
+        config=config, token=token, host="127.0.0.1", port=port
+    )
+    serving = asyncio.create_task(serving_owner.serve(sockets=[listener]))
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def holding(*_args, **_kwargs):
+        entered.set()
+        await release.wait()
+        raise RateLimitError("done")
+
+    monkeypatch.setattr("linkedin_mcp_server.tools.person.get_ready_extractor", holding)
+    admissions = MagicMock(wraps=liveness.admit)
+    monkeypatch.setattr(liveness, "admit", admissions)
+    try:
+        await owner._await_started(serving_owner, serving)
+        liveness.the_endpoint_is_live()
+        # Wrong credentials still fail before the collector runs.
+        async with owner.direct_async_http_client() as http:
+            denied = await http.post(
+                attachment.descriptor.url,
+                headers={
+                    "Authorization": "Bearer wrong",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "get_session_status", "arguments": {}},
+                },
+            )
+            assert denied.status_code == 401
+        async with Client(frontend) as client:
+            running = asyncio.create_task(
+                client.call_tool(
+                    "get_person_profile",
+                    {"linkedin_username": "someone"},
+                    raise_on_error=False,
+                )
+            )
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                ended = driver._last_activity
+                admitted_before = admissions.call_count
+                if quiescent:
+                    source = _store_session()
+                    bootstrap.go_auth_quiescent(source.login_generation)
+                with monkeypatch.context() as guarded:
+                    forbid_effects(guarded)
+                    status = await asyncio.wait_for(
+                        client.call_tool("get_session_status", {}), 5
+                    )
+                    assert driver._last_activity == ended
+                    assert driver._calls_in_flight == 1
+                facts = status.structured_content
+                assert facts["scope"] == "serving_process"
+                assert facts["role"] == "owner"
+                assert facts["login"] == "idle"
+                assert facts["account_restricted"] is False
+                assert facts["auth_quiescent"] is quiescent
+                assert facts["browser"]["calls_in_flight"] == 1
+                assert admissions.call_count == admitted_before + 1
+                assert connections
+            finally:
+                release.set()
+                await running
+    finally:
+        serving_owner.should_exit = True
+        await asyncio.wait_for(serving, 10)
+        listener.close()
 
 
 async def test_a_session_published_while_answering_is_reported_consistently(
@@ -551,7 +671,11 @@ async def test_a_session_published_while_answering_is_reported_consistently(
     def published_after_the_first_read(*_args, **_kwargs):
         return next(reads)
 
-    monkeypatch.setattr(bootstrap, "_auth_ready", published_after_the_first_read)
+    for module in ("session_status", "bootstrap"):
+        monkeypatch.setattr(
+            f"linkedin_mcp_server.{module}._auth_ready",
+            published_after_the_first_read,
+        )
 
     status = await _status(server)
 

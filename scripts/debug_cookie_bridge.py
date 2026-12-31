@@ -19,7 +19,6 @@ from linkedin_mcp_server.common_utils import slugify_fragment
 from linkedin_mcp_server.core.auth import detect_auth_barrier, is_logged_in
 from linkedin_mcp_server.core.browser import BrowserManager
 
-
 DEFAULT_TARGET_URL = "https://www.linkedin.com/in/williamhgates/"
 _SETTLE_DELAY_SECONDS = 10.0
 

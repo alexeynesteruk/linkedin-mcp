@@ -18,14 +18,14 @@ logger = logging.getLogger(__name__)
 DEFAULT_TOOL_TIMEOUT_SECONDS: float = 180.0
 DEFAULT_LOGIN_TIMEOUT_SECONDS: float = 1800.0  # 30 min; 0 = no limit
 DEFAULT_LOGIN_INLINE_WAIT_SECONDS: float = 25.0  # bounded inline wait
-# Clamp ceiling: scrape time stacks on top of the inline wait inside one tool
+# Clamp ceiling: page reading time stacks on top of the inline wait inside one tool
 # call and the smallest MCP client timeout is ~60s, so the wait alone must stay
 # well under that floor.
 MAX_LOGIN_INLINE_WAIT_SECONDS: float = 45.0
 
 # How long a tool call waits for another process to hand over the browser. Same
 # budget and ceiling as the login inline wait, for the same reason: the wait is
-# spent inside one tool call, ahead of the scrape itself.
+# spent inside one tool call, ahead of the page read itself.
 DEFAULT_BROWSER_WAIT_SECONDS: float = 25.0
 MAX_BROWSER_WAIT_SECONDS: float = 45.0
 # Shortest time an owner keeps the browser before honouring a handoff request.
@@ -56,7 +56,8 @@ DEFAULT_CDP_URL = "http://127.0.0.1:9322"
 PROFILE_HANDOVER_WAIT_SECONDS: float = 60.0
 
 # What fraction of a tool call a frontend may spend waiting for the sign-in it
-# started, before answering without it.
+# started, before answering without it. The fraction is of the call's whole
+# budget (``daemon.proxy.call_budget``), counted from the call's arrival.
 #
 # A fraction rather than a number of seconds, because the bound that matters is
 # the call this wait is spent inside, and ``tool_timeout_seconds`` is something
@@ -178,35 +179,60 @@ def _normalized_cdp_url(value: str) -> str:
     return raw
 
 
+#: Shortest HTTP client token accepted: what ``openssl rand -hex 16`` prints.
+#: A token a person can type from memory is shorter.
+MIN_HTTP_TOKEN_LENGTH = 32
+
+# Both places a token can come from, because a refusal cannot say which one
+# applied without carrying the source along with the secret.
+_HTTP_TOKEN_SOURCES = (
+    "LINKEDIN_MCP_HTTP_TOKEN, LINKEDIN_HTTP_TOKEN or --http-token-file"
+)
+
+
+def _check_http_token(token: str) -> None:
+    """Refuse an HTTP client token that cannot work or can be guessed.
+
+    Printable ASCII without spaces, because an ``Authorization`` header carries
+    it and a client trims or cannot send anything else, so such a token could
+    never match. No message names any part of it: configuration errors are
+    printed to the console and pasted into issue reports.
+    """
+    if not token.strip():
+        problem = "is empty or only whitespace"
+    elif not all("!" <= character <= "~" for character in token):
+        problem = (
+            "may hold only printable ASCII without spaces or line breaks, "
+            "because an Authorization header carries it"
+        )
+    elif len(token) < MIN_HTTP_TOKEN_LENGTH:
+        problem = (
+            f"is shorter than {MIN_HTTP_TOKEN_LENGTH} characters. Generate one "
+            "with: openssl rand -hex 32"
+        )
+    else:
+        return
+    raise ConfigurationError(
+        f"The HTTP client token from {_HTTP_TOKEN_SOURCES} {problem}."
+    )
+
+
 @dataclass
 class BrowserConfig:
     """Configuration for browser settings."""
 
     headless: bool = True
     slow_mo: int = 0  # Milliseconds between browser actions (debugging)
-    # Always None: the override was removed and both settings that used to fill
-    # this are now refused at startup. The field stays because
-    # ``SHARED_CONFIG_FIELDS`` hashes it into the daemon's configuration
-    # fingerprint, and dropping a field there makes a running owner unreadable
-    # to a client of the other version instead of merely mismatched. Remove it
-    # once owner turnover survives a fingerprint change.
-    user_agent: str | None = None
     viewport_width: int = 1280
     viewport_height: int = 720
     default_timeout: int = 5000  # Milliseconds for page operations
     chrome_path: str | None = None  # Path to Chrome/Chromium executable
-    # None launches this server's own Patchright profile. A loopback http(s)
-    # URL attaches to a Chrome that is already running (web-headed's
-    # agent-chrome, via the Mac tunnel) and does not start a browser.
     cdp_url: str | None = None
     user_data_dir: str = DEFAULT_USER_DATA_DIR  # Persistent browser profile
-    # Always None from user configuration: PROXY_* and the --proxy-* flags are
-    # refused at startup. The fields stay because SHARED_CONFIG_FIELDS hashes
-    # them into the daemon fingerprint, and the differential rows still set
-    # proxy_server in-process so a test browser never opens the real site.
-    # Dropping a field makes a running owner unreadable to a client of the
-    # other version. ``proxy_server`` still accepts scheme://host:port when set
-    # that way; validate() splits embedded credentials out of the stored value.
+    # Proxy for the browser's own traffic. The server's MCP transport is not
+    # routed through it. ``proxy_server`` accepts scheme://host:port and, from
+    # the environment only, a provider string carrying credentials; validate()
+    # splits those out so the stored value never holds a password.
     proxy_server: str | None = None
     # Both credentials are kept out of the repr, because cli_main logs the whole
     # config at DEBUG level and users paste those logs into issue reports. The
@@ -239,17 +265,6 @@ class BrowserConfig:
     # user's keychain and degrades to manual login, and no cookie crosses the
     # network.
     auto_import_from_browser: bool | None = None
-    # Read by nothing, and accepted anyway. It used to choose between installing
-    # the full browser up front or lazily on the first headed login; there is
-    # only one browser now, so both answers describe the same install.
-    #
-    # It stays for the same reason ``user_agent`` above does: it is part of the
-    # daemon's configuration fingerprint (``SHARED_CONFIG_FIELDS``), and
-    # ``daemon.py`` rejects a fingerprint mismatch *before* it compares package
-    # versions. Drop the field and a running owner of the other version stops
-    # being readable, so it can never be asked to stand down. Both can go once
-    # owner turnover survives a fingerprint change.
-    eager_full_chromium: bool = False
     # Temporary directory parent used during browser installation bootstrap.
     # Defaults to system tempdir (tempfile.gettempdir()) when None.
     installer_temp_dir: str | None = None
@@ -287,11 +302,11 @@ class BrowserConfig:
                 f"got {self.login_inline_wait_seconds}"
             )
         # Clamp (do not reject) so a misconfigured large value can never alone
-        # approach the client timeout floor once scrape time is added on top.
+        # approach the client timeout floor once page reading time is added on top.
         if self.login_inline_wait_seconds > MAX_LOGIN_INLINE_WAIT_SECONDS:
             logger.warning(
                 "login_inline_wait_seconds %.1f exceeds the %.1fs ceiling; "
-                "clamping (scrape time stacks on top of the wait inside one "
+                "clamping (page reading time stacks on top of the wait inside one "
                 "tool call).",
                 self.login_inline_wait_seconds,
                 MAX_LOGIN_INLINE_WAIT_SECONDS,
@@ -308,7 +323,7 @@ class BrowserConfig:
                     f"{name} must be a non-negative finite number, got {value}"
                 )
         # Clamped for the same reason as the login inline wait: the wait happens
-        # inside a tool call, ahead of the scrape.
+        # inside a tool call, ahead of the page read.
         if self.browser_wait_seconds > MAX_BROWSER_WAIT_SECONDS:
             logger.warning(
                 "browser_wait_seconds %.1f exceeds the %.1fs ceiling; clamping.",
@@ -383,7 +398,7 @@ class BrowserConfig:
             raise ConfigurationError(
                 "proxy_server is not a valid URL. "
                 "Expected scheme://host:port, for example http://proxy.example:8080."
-            )
+            ) from None
 
         if parsed.scheme not in PROXY_SCHEMES:
             raise ConfigurationError(
@@ -453,7 +468,7 @@ class BrowserConfig:
         """Build the Patchright ``proxy`` option, or None when unconfigured.
 
         Both browser launch paths call this so the login session and the
-        scraping session leave from the same address. A session created on one
+        page-reading session leave from the same address. A session created on one
         IP and used from another is what trips LinkedIn's security checkpoint.
         """
         if not self.proxy_server:
@@ -495,11 +510,18 @@ class ServerConfig:
     host: str = "127.0.0.1"
     port: int = 8000
     path: str = "/mcp"
+    # The bearer token every HTTP client must present. Out of the repr for the
+    # reason the proxy credentials are: cli_main logs the whole config at DEBUG.
+    # A credential of its own, never the daemon owner's loopback token.
+    http_token: str | None = field(default=None, repr=False)
+    # Serve HTTP beyond loopback without a token. Unsafe, and for an operator
+    # who restricts the port by other means.
+    allow_unauthenticated_http: bool = False
     tool_timeout_seconds: float = DEFAULT_TOOL_TIMEOUT_SECONDS
     # Serve every stdio client from one browser-owning process instead of
     # giving each its own. Off while the supervision and liveness work is
     # unfinished: an owner that outlives its client must be provably unable to
-    # keep scraping, and until then this stays something you opt into. Only
+    # keep reading LinkedIn, and until then this stays something you opt into. Only
     # applies to stdio; an explicit HTTP bind is already a single server.
     daemon_enabled: bool = False
 
@@ -589,31 +611,42 @@ class AppConfig:
             raise ConfigurationError("HTTP transport requires a valid host")
         if not self.server.port:
             raise ConfigurationError("HTTP transport requires a valid port")
-        if not is_loopback_host(self.server.host):
-            # Warned about rather than refused, and the distinction is not
-            # timidity. A container has to bind the wildcard: a process bound to
-            # 127.0.0.1 inside one is unreachable through a published port at
-            # all, so refusing this would break the documented Docker command
-            # while protecting nobody. What actually decides exposure is the
-            # publish address on the host, and this process cannot see it --
-            # `-p 127.0.0.1:8080:8080` and `-p 8080:8080` look identical from in
-            # here. Container detection is no way out either, since
-            # LINKEDIN_MCP_CONTAINER is a full override and therefore not a
-            # security boundary. So the honest thing is to say what it costs and
-            # name both remedies.
-            logger.warning(
-                "HTTP transport is binding to %s, which is reachable from "
-                "outside this machine. Without LINKEDIN_HTTP_TOKEN the MCP "
-                "endpoint has no authentication, so anyone who can reach "
-                "that address can use your LinkedIn "
-                "session. Host and origin checking is not access control; it "
-                "stops a website from pointing a name at this server, not "
-                "someone who can reach the address. Outside Docker, use "
-                "--host 127.0.0.1. In Docker, keep --host 0.0.0.0 and publish "
-                "to loopback instead: -p 127.0.0.1:PORT:PORT. For remote "
-                "access, forward the port over SSH rather than exposing it.",
-                self.server.host,
+        if self.server.http_token is not None:
+            _check_http_token(self.server.http_token)
+        if is_loopback_host(self.server.host) or self.server.http_token is not None:
+            return
+        # Refused without a token rather than warned about. A container has to
+        # bind the wildcard, and this process cannot see whether Docker
+        # published the port on loopback or on every interface: `-p
+        # 127.0.0.1:8080:8080` and `-p 8080:8080` look identical from in here.
+        # LINKEDIN_MCP_CONTAINER is no way out either, since it is a full
+        # override and therefore not a security boundary. So the token is what
+        # makes a wildcard bind safe, and serving without one takes a setting
+        # whose name says what it costs.
+        if not self.server.allow_unauthenticated_http:
+            raise ConfigurationError(
+                f"HTTP transport on {self.server.host} is reachable from outside "
+                "this machine, and no client token is set. Set "
+                "LINKEDIN_MCP_HTTP_TOKEN or --http-token-file and send "
+                "'Authorization: Bearer <token>' from the client; in Docker, "
+                "pass it with -e LINKEDIN_MCP_HTTP_TOKEN. Outside Docker you can "
+                "bind to loopback instead: --host 127.0.0.1. "
+                "LINKEDIN_MCP_ALLOW_UNAUTHENTICATED_HTTP=true starts without a "
+                "token, which is unsafe: anyone who reaches the port can use "
+                "your LinkedIn session."
             )
+        logger.warning(
+            "HTTP transport is binding to %s, which is reachable from outside "
+            "this machine, and LINKEDIN_MCP_ALLOW_UNAUTHENTICATED_HTTP is set. "
+            "The MCP endpoint has no authentication, so anyone who can reach "
+            "that address can use your LinkedIn session. Host and origin "
+            "checking is not access control; it stops a website from pointing a "
+            "name at this server, not someone who can reach the address. Set "
+            "LINKEDIN_MCP_HTTP_TOKEN to require a bearer token, or keep the port "
+            "on loopback: --host 127.0.0.1 outside Docker, -p "
+            "127.0.0.1:PORT:PORT in Docker.",
+            self.server.host,
+        )
 
     def _validate_port_range(self) -> None:
         """Validate port is in valid range."""

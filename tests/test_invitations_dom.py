@@ -1,6 +1,6 @@
 """Browser-DOM tests for the invitation-manager page programs.
 
-``tests/scraping/test_invitations.py`` mocks ``page.evaluate``, so the note
+``tests/linkedin/test_invitations.py`` mocks ``page.evaluate``, so the note
 expansion and the empty-count check never execute there. These run the real
 programs against synthetic markup in headless chromium.
 
@@ -25,15 +25,15 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from patchright.async_api import Page, async_playwright
 
-from linkedin_mcp_server.scraping.content import PageContentReader
-from linkedin_mcp_server.scraping.invitations import (
+from linkedin_mcp_server.linkedin.content import PageContentReader
+from linkedin_mcp_server.linkedin.invitations import (
     CARD_LABELS_JS,
     EXPAND_NOTES_JS,
     RECEIVED_COUNT_IS_ZERO_JS,
     InvitationReader,
 )
-from linkedin_mcp_server.scraping.navigation import PageNavigator
-from linkedin_mcp_server.scraping.session import ScrapingSession
+from linkedin_mcp_server.linkedin.navigation import PageNavigator
+from linkedin_mcp_server.linkedin.session import PageSession
 
 pytestmark = [
     pytest.mark.browser_dom,
@@ -339,7 +339,7 @@ class TestReaderScroll:
         self, dom_page, html
     ):
         await dom_page.set_content(html)
-        session = ScrapingSession(cast(Page, dom_page))
+        session = PageSession(cast(Page, dom_page))
         reader = InvitationReader(
             session, PageNavigator(session), PageContentReader(session)
         )

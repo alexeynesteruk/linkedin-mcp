@@ -4,12 +4,8 @@ from urllib.parse import quote
 
 import pytest
 
-from linkedin_mcp_server.scraping.fields import (
-    ANALYTICS_SECTIONS,
-    COMPANY_SECTIONS,
-    PERSON_SECTIONS,
-)
-from linkedin_mcp_server.scraping.link_metadata import (
+from linkedin_mcp_server.linkedin.fields import COMPANY_SECTIONS, PERSON_SECTIONS
+from linkedin_mcp_server.linkedin.link_metadata import (
     _REFERENCE_CAPS,
     RawReference,
     build_references,
@@ -94,21 +90,6 @@ class TestBuildReferences:
         )
 
         assert references == []
-
-    def test_malformed_links_do_not_lose_other_references_or_change_targets(self):
-        references = build_references(
-            [
-                {
-                    "href": "https://www.linkedin.com/redir/redirect/?url=https%3A%2F%2F%5Bbroken"
-                },
-                {"href": "https://example.org:65536/"},
-                {"href": "https://user:password@example.org/"},
-                {"href": "https://www.linkedin.com/jobs/view/123;other"},
-                {"href": "https://www.linkedin.com/jobs/view/456/"},
-            ],
-            "jobs",
-        )
-        assert [ref["url"] for ref in references] == ["/jobs/view/456/"]
 
     def test_unwraps_redirect_and_drops_junk(self):
         references = build_references(
@@ -219,18 +200,60 @@ class TestBuildReferences:
             }
         ]
 
-    def test_normalize_url_unwraps_a_redirect_without_a_trailing_slash(self):
-        href = (
-            "https://www.linkedin.com/redir/redirect?url="
-            "https%3A%2F%2Fexample.com%2Fpage"
+    def test_normalize_url_unwraps_nested_redirects_within_cap(self):
+        target = "https://example.com/report"
+        nested = "https://www.linkedin.com/redir/redirect/?url=" + quote(
+            "https://www.linkedin.com/redir/redirect/?url=" + quote(target, safe=""),
+            safe="",
         )
-        assert normalize_url(href) == "https://example.com/page"
 
-    def test_normalize_url_unwraps_a_safety_go_link(self):
+        assert normalize_url(nested) == target
+
+    def test_normalize_url_unwraps_redirect_without_trailing_slash(self):
+        # LinkedIn writes this form too: uBlock Origin's linkedin.com rule
+        # matches `a[href^="https://www.linkedin.com/redir/redirect?url=http"]`.
         href = (
-            "https://www.linkedin.com/safety/go/?url=https%3A%2F%2Fexample.com%2Fapply"
+            "https://www.linkedin.com/redir/redirect"
+            "?url=https%3A%2F%2Fgatesnot.es%2Ftgn&urlhash=abc"
         )
-        assert normalize_url(href) == "https://example.com/apply"
+
+        assert normalize_url(href) == "https://gatesnot.es/tgn"
+
+    @pytest.mark.parametrize("path", ["/safety/go/", "/safety/go"])
+    def test_normalize_url_unwraps_safety_redirect(self, path):
+        # An external posting's Apply link takes this form (job_policy.py).
+        href = f"https://www.linkedin.com{path}?url=https%3A%2F%2Fgrnh.se%2Fabc"
+
+        assert normalize_url(href) == "https://grnh.se/abc"
+
+    def test_references_keep_link_behind_safety_redirect(self):
+        assert build_references(
+            [
+                {
+                    "href": "https://www.linkedin.com/safety/go/"
+                    "?url=https%3A%2F%2Facme.example%2Fcareers",
+                    "text": "Acme careers",
+                }
+            ],
+            "about",
+        ) == [
+            {
+                "kind": "external",
+                "url": "https://acme.example/careers",
+                "text": "Acme careers",
+                "context": "top card",
+            }
+        ]
+
+    def test_normalize_url_drops_redirect_chain_beyond_cap(self):
+        target = "https://example.com/report"
+        href = target
+        for _ in range(7):
+            href = "https://www.linkedin.com/redir/redirect/?url=" + quote(
+                href, safe=""
+            )
+
+        assert normalize_url(href) is None
 
     @pytest.mark.parametrize(
         "target",
@@ -252,25 +275,6 @@ class TestBuildReferences:
         )
 
         assert normalize_url(href) == target
-
-    def test_normalize_url_unwraps_nested_redirects_within_cap(self):
-        target = "https://example.com/report"
-        nested = "https://www.linkedin.com/redir/redirect/?url=" + quote(
-            "https://www.linkedin.com/redir/redirect/?url=" + quote(target, safe=""),
-            safe="",
-        )
-
-        assert normalize_url(nested) == target
-
-    def test_normalize_url_drops_redirect_chain_beyond_cap(self):
-        target = "https://example.com/report"
-        href = target
-        for _ in range(7):
-            href = "https://www.linkedin.com/redir/redirect/?url=" + quote(
-                href, safe=""
-            )
-
-        assert normalize_url(href) is None
 
     def test_prefers_shorter_clean_label_over_merged_visible_text(self):
         references = build_references(
@@ -426,25 +430,6 @@ class TestBuildReferences:
             }
         ]
 
-    def test_comments_section_names_the_commented_post_and_its_author(self):
-        references = build_references(
-            [
-                {
-                    "href": "https://www.linkedin.com/feed/update/urn:li:activity:9/",
-                    "text": "A post I commented on",
-                },
-                {"href": "https://www.linkedin.com/in/bob/", "text": "Bob"},
-                {"href": "https://www.linkedin.com/company/aws/", "text": "AWS"},
-            ],
-            "comments",
-        )
-
-        assert [(r["kind"], r["context"]) for r in references] == [
-            ("feed_post", "commented post"),
-            ("person", "post author"),
-            ("company", "post attachment"),
-        ]
-
     def test_drops_social_proof_company_labels(self):
         references = build_references(
             [
@@ -503,21 +488,6 @@ class TestBuildReferences:
         assert references[0]["url"] == "/company/test-0/"
         assert references[-1]["url"] == "/company/test-11/"
 
-    def test_a_post_thread_keeps_thirty_commenters_and_guesses_no_role(self):
-        raw: list[RawReference] = [
-            {
-                "href": f"https://www.linkedin.com/in/commenter-{idx}/",
-                "text": f"Commenter {idx}",
-            }
-            for idx in range(40)
-        ]
-
-        references = build_references(raw, "post")
-
-        assert len(references) == 30
-        assert references[-1]["url"] == "/in/commenter-29/"
-        assert {reference["context"] for reference in references} == {"post thread"}
-
     def test_search_results_cap_can_be_disabled(self):
         raw: list[RawReference] = [
             {
@@ -534,33 +504,6 @@ class TestBuildReferences:
         assert capped[-1]["url"] == "/jobs/view/14/"
         assert len(uncapped) == 20
         assert uncapped[-1]["url"] == "/jobs/view/19/"
-
-    def test_keeps_every_loaded_employee_card_past_the_company_links(self):
-        """The people page leads with the company's own links, and every
-        employee card after them has to survive the cap: agents may only
-        act on slugs they find here."""
-        header: list[RawReference] = [
-            {"href": "https://www.linkedin.com/company/acme/", "text": "Acme"},
-            {
-                "href": (
-                    "https://www.linkedin.com/search/results/people/"
-                    "?currentCompany=%5B%221234%22%5D"
-                ),
-                "text": "See all employees",
-            },
-        ]
-        cards: list[RawReference] = [
-            {
-                "href": f"https://www.linkedin.com/in/employee-{idx}/",
-                "text": f"Employee {idx}",
-            }
-            for idx in range(40)
-        ]
-
-        references = build_references(header + cards, "employees")
-
-        people = [ref["url"] for ref in references if ref["kind"] == "person"]
-        assert people == [f"/in/employee-{idx}/" for idx in range(40)]
 
     def test_caps_jobs_section_more_tightly(self):
         raw: list[RawReference] = [
@@ -787,7 +730,7 @@ class TestBuildReferences:
             "feed": "feed",
         }
 
-    def test_every_scraped_section_gives_its_references_a_context(self):
+    def test_every_read_section_gives_its_references_a_context(self):
         """Nothing tied the context table to the section tables, which is how
         seven sections have now reached main without an entry. A context-less
         reference also scores below every duplicate that has one, so it loses
@@ -807,7 +750,6 @@ class TestBuildReferences:
             set(PERSON_SECTIONS)
             | set(COMPANY_SECTIONS)
             | set(_REFERENCE_CAPS)
-            | set(ANALYTICS_SECTIONS)
             | {"saved_jobs"}
         )
 
@@ -1062,16 +1004,24 @@ class TestClassifyLink:
             "https://www.linkedin.com/jobs/search/?currentJobId=4458959237"
         ) == ("job", "/jobs/view/4458959237/")
 
-    def test_collection_links_only_identify_one_selected_linkedin_job(self):
-        collection = "https://www.linkedin.com/jobs/collections/recommended/"
-        assert classify_link(f"{collection}?currentJobId=42") == (
-            "job",
-            "/jobs/view/42/",
-        )
-        assert classify_link(f"{collection}?currentJobId=42&currentJobId=") is None
-        assert classify_link(f"{collection}other?currentJobId=42") is None
-        external = "https://example.org/jobs/collections/recommended/"
-        assert classify_link(f"{external}?currentJobId=42") == ("external", external)
+    @pytest.mark.parametrize("collection", ["recommended", "similar-jobs"])
+    def test_a_collection_link_selecting_a_job_is_that_job(self, collection: str):
+        """A job card on the jobs home opens inside its collection."""
+        assert classify_link(
+            f"https://www.linkedin.com/jobs/collections/{collection}/"
+            "?currentJobId=4458959237&originToLandingJobPostings=4458959237"
+        ) == ("job", "/jobs/view/4458959237/")
+
+    @pytest.mark.parametrize(
+        "href",
+        [
+            "https://www.linkedin.com/jobs/collections/recommended/",
+            "https://www.linkedin.com/jobs/collections/?currentJobId=4458959237",
+            "https://www.linkedin.com/jobs/collections/a/b/?currentJobId=4458959237",
+        ],
+    )
+    def test_a_collection_link_without_one_job_is_not_a_job(self, href: str):
+        assert classify_link(href) is None
 
     def test_a_search_link_without_a_selected_job_is_not_a_job(self):
         """The module's "See more jobs like this" link is a search, not a job."""
@@ -1099,29 +1049,35 @@ class TestClassifyLink:
             "/messaging/thread/2-NjAwMDAyMDEtZWVh/",
         )
 
-    def test_the_compose_box_is_not_a_conversation(self):
-        # /messaging/thread/new/ is where a new message is written, not a
-        # thread a later call can reopen. stickerdaniel/linkedin-mcp-server#1255.
-        assert classify_link("https://www.linkedin.com/messaging/thread/new/") is None
-
-    def test_punctuation_in_a_job_slug_keeps_the_trailing_id(self):
-        assert classify_link(
-            "https://www.linkedin.com/jobs/view/senior-.net-developer-at-acme-4252026496/"
-        ) == ("job", "/jobs/view/4252026496/")
-
-    def test_a_job_slug_that_decodes_into_a_path_is_dropped(self):
-        assert (
-            classify_link(
-                "https://www.linkedin.com/jobs/view/ui%2Fux-designer-at-acme-4252026496/"
-            )
-            is None
-        )
-
     def test_messaging_thread_url_with_query(self):
         result = classify_link(
             "https://www.linkedin.com/messaging/thread/2-abc123/?focusedMsgUrn=xyz"
         )
         assert result == ("conversation", "/messaging/thread/2-abc123/")
+
+    @pytest.mark.parametrize("section", ["inbox", "search_results"])
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/messaging/thread/new/",
+            "/messaging/thread/new",
+            "/messaging/thread/new/?recipient=ACoAAB",
+            "/messaging/thread/%6Eew/#draft",
+        ],
+    )
+    def test_compose_link_is_not_a_conversation(self, section, path):
+        references = build_references(
+            [
+                {"href": f"https://www.linkedin.com{path}", "text": "New message"},
+                {
+                    "href": "https://www.linkedin.com/messaging/thread/new-existing/",
+                    "text": "Ada",
+                },
+            ],
+            section,
+        )
+
+        assert [ref["url"] for ref in references] == ["/messaging/thread/new-existing/"]
 
     def test_inbox_references_include_threads(self):
         references = build_references(

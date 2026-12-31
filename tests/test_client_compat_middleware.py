@@ -78,7 +78,7 @@ class TestStripClientShimArgsMiddleware:
         forwarded = call_next.await_args.args[0]
         assert forwarded is context
 
-    async def test_create_mcp_server_puts_the_shim_middleware_outermost(self):
+    async def test_create_mcp_server_strips_shims_inside_the_error_boundary(self):
         # FastMCP puts its own DereferenceRefsMiddleware in front of ours; it
         # only touches listings, so "first of ours" is what matters.
         ours = [
@@ -86,7 +86,10 @@ class TestStripClientShimArgsMiddleware:
             for middleware in create_mcp_server().middleware
             if type(middleware).__module__.startswith("linkedin_mcp_server")
         ]
-        assert isinstance(ours[0], StripClientShimArgsMiddleware)
+        from linkedin_mcp_server.error_handler import ErrorCodeMiddleware
+
+        assert isinstance(ours[0], ErrorCodeMiddleware)
+        assert isinstance(ours[1], StripClientShimArgsMiddleware)
 
     async def test_the_shim_is_rejected_without_the_middleware(self):
         """What the middleware exists for: FastMCP refuses the dummy argument."""

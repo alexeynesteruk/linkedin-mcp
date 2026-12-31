@@ -17,9 +17,9 @@ from unittest.mock import patch
 import pytest
 from patchright.async_api import async_playwright
 
-from linkedin_mcp_server.scraping.content import PageContentReader
-from linkedin_mcp_server.scraping.list_scroll import scroll_list_collecting
-from linkedin_mcp_server.scraping.session import ScrapingSession
+from linkedin_mcp_server.linkedin.content import PageContentReader
+from linkedin_mcp_server.linkedin.list_scroll import scroll_list_collecting
+from linkedin_mcp_server.linkedin.session import PageSession
 
 pytestmark = [
     pytest.mark.browser_dom,
@@ -104,16 +104,16 @@ async def dom_page():
             await browser.close()
 
 
-async def _real_delay(_self: ScrapingSession, seconds: float) -> None:
+async def _real_delay(_self: PageSession, seconds: float) -> None:
     import asyncio
 
     await asyncio.sleep(min(seconds, 0.15))
 
 
 async def _collect(page, rounds: int | None = None) -> list[str]:
-    session = ScrapingSession(page)
+    session = PageSession(page)
     content = PageContentReader(session)
-    with patch.object(ScrapingSession, "delay", _real_delay):
+    with patch.object(PageSession, "delay", _real_delay):
         collected = await scroll_list_collecting(
             session, lambda: content._extract_root_content(["main"]), rounds
         )

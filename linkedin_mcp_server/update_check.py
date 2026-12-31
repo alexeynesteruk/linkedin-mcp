@@ -30,7 +30,9 @@ from fastmcp.tools import ToolResult
 from packaging.version import InvalidVersion, Version
 
 from linkedin_mcp_server import __version__
-from linkedin_mcp_server.session_status import SESSION_STATUS_TOOL_NAMES
+from linkedin_mcp_server.config.loaders import FALSY_VALUES
+from linkedin_mcp_server.login_view import LOGIN_VIEW_TOOLS
+from linkedin_mcp_server.remote_tools import is_remote
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +43,6 @@ _LATEST_RELEASE_URL = (
 _CACHE_PATH = Path.home() / ".linkedin-mcp" / "update-check.json"
 _CACHE_TTL_SECONDS = 24 * 60 * 60
 _REQUEST_TIMEOUT_SECONDS = 2.0
-_DISABLED_VALUES = {"0", "false", "off", "no"}
 
 # Latest version learned this process. None until the check resolves.
 _latest_known: str | None = None
@@ -68,7 +69,7 @@ def _is_source_install() -> bool:
 def _check_disabled() -> bool:
     """Whether the network check should be skipped entirely."""
     value = os.environ.get("LINKEDIN_MCP_CHECK_FOR_UPDATES", "").strip().lower()
-    if value in _DISABLED_VALUES:
+    if value in FALSY_VALUES:
         return True
     if os.environ.get("CI"):
         return True
@@ -114,7 +115,7 @@ def _fetch_latest_from_pypi() -> str | None:
         with urlopen(request, timeout=_REQUEST_TIMEOUT_SECONDS) as response:
             data = json.loads(response.read().decode("utf-8"))
         return str(data["info"]["version"])
-    except Exception:  # noqa: BLE001 - never let a version check break a tool call
+    except Exception:  # never let a version check break a tool call
         logger.debug("PyPI update check failed", exc_info=True)
         return None
 
@@ -190,7 +191,7 @@ def _runtime_kind() -> str:
 
         if get_runtime_policy() == RuntimePolicy.DOCKER:
             return "docker"
-    except Exception:  # noqa: BLE001 - fall back to env / managed detection
+    except Exception:  # fall back to env / managed detection
         logger.debug("Could not resolve runtime policy", exc_info=True)
     if os.environ.get("LINKEDIN_MCP_RUNTIME", "").strip().lower() == "mcpb":
         return "mcpb"
@@ -250,9 +251,22 @@ class UpdateNoticeMiddleware(Middleware):
         context: MiddlewareContext[mt.CallToolRequestParams],
         call_next: CallNext[mt.CallToolRequestParams, ToolResult],
     ) -> ToolResult:
-        # The status tool reads local state only; leave both the update check
-        # and its notice for a browser tool.
-        if context.message.name in SESSION_STATUS_TOOL_NAMES:
+        # The status tool reads local state only, and a remote catalog tool
+        # never touches LinkedIn; leave both the update check and its notice
+        # for a browser tool. The sign-in view's tools answer a page, not the
+        # model, so a notice there would reach nobody.
+        name = context.message.name
+        if (
+            name
+            in {
+                "get_session_status",
+                "linkedin_get_session_status",
+                "linkedin_ping",
+                "linkedin_health",
+            }
+            or name in LOGIN_VIEW_TOOLS
+            or is_remote(name)
+        ):
             return await call_next(context)
         if not self._kicked:
             self._kicked = True

@@ -18,26 +18,22 @@ build
 dist
 htmlcov
 docs
+requirements
 scripts
 tests
 AGENTS.md
-CLAUDE.md
-CONTRIBUTING.md
-CHANGELOG.md
 changelog.d
 docker-compose.yml
 Dockerfile
-RELEASE_NOTES_TEMPLATE.md
-btca.config.jsonc
-build-constraints.in
-build-constraints.txt
-pytest.ini
-renovate.json
+.agents/btca.config.jsonc
 *.mcpb
 *.dxt
 .DS_Store
 
 # Local authentication and debugging data
+**/.env*
+Dockerfile.cdp
+docker-entrypoint-cdp.sh
 **/cookies.json
 **/storage-state.json
 **/runtime-profiles

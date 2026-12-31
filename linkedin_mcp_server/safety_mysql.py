@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import ssl
 from collections.abc import Generator
 from contextlib import closing, contextmanager
-import os
 from pathlib import Path
-import ssl
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
 

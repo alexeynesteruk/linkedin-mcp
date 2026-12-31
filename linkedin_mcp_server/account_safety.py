@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Generator
-from contextlib import asynccontextmanager, closing, contextmanager
 import os
-from pathlib import Path
 import sqlite3
 import time
+from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager, closing, contextmanager
+from pathlib import Path
 from typing import Any
 
 import anyio
@@ -150,7 +150,7 @@ def _transaction(*, read_only: bool = False) -> Generator[_Ledger]:
             yield _Ledger(db.cursor(), row[0], mysql=False)
     except AccessBlocked:
         raise
-    except Exception:
+    except Exception:  # noqa: BLE001
         # Drivers may include the host, credentials or SQL in the exception.
         raise AccessBlocked(_STORAGE_ERROR) from None
 

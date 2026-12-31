@@ -12,15 +12,15 @@ from fastmcp import Context, FastMCP
 from pydantic import Field
 
 from linkedin_mcp_server.config.schema import DEFAULT_TOOL_TIMEOUT_SECONDS
-from linkedin_mcp_server.core.exceptions import AuthenticationError
-from linkedin_mcp_server.dependencies import get_ready_extractor, handle_auth_error
-from linkedin_mcp_server.error_handler import raise_tool_error
-from linkedin_mcp_server.result_export import apply_output_mode, check_output_target
-from linkedin_mcp_server.scraping.identifiers import normalize_job_id
-from linkedin_mcp_server.scraping.job_policy import (
+from linkedin_mcp_server.dependencies import get_ready_extractor, tool_errors
+from linkedin_mcp_server.linkedin.identifiers import normalize_job_id
+from linkedin_mcp_server.linkedin.job_policy import (
     JobsTrackerStage,
     normalize_dismiss_ids,
 )
+from linkedin_mcp_server.result_export import apply_output_mode, check_output_target
+from linkedin_mcp_server.tools import WRITES_WHEN_META_KEY
+from linkedin_mcp_server.tools.person import StrList
 
 logger = logging.getLogger(__name__)
 
@@ -33,9 +33,15 @@ def register_job_tools(
     @mcp.tool(
         timeout=tool_timeout,
         title="Get Job Details",
-        annotations={"readOnlyHint": True, "openWorldHint": True},
+        annotations={
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "openWorldHint": True,
+        },
+        meta={WRITES_WHEN_META_KEY: ["output_path"]},
         tags={"job", "scraping"},
     )
+    @tool_errors
     async def get_job_details(
         job_id: str,
         ctx: Context,
@@ -73,35 +79,25 @@ def register_job_tools(
             apply: {type: "applied" | "closed"}; no apply key means neither
             was read, not that the posting is open.
         """
-        try:
-            job_id = normalize_job_id(job_id)
-            check_output_target(output_path, output_mode)
-            extractor = await get_ready_extractor(ctx, tool_name="get_job_details")
-            logger.info("Scraping job: %s", job_id)
+        job_id = normalize_job_id(job_id)
+        check_output_target(output_path, output_mode)
+        extractor = await get_ready_extractor(ctx, tool_name="get_job_details")
+        logger.info("Scraping job: %s", job_id)
 
-            await ctx.report_progress(
-                progress=0, total=100, message="Starting job scrape"
-            )
+        await ctx.report_progress(progress=0, total=100, message="Starting job scrape")
 
-            result = await extractor.scrape_job(job_id)
+        result = await extractor.read_job(job_id)
 
-            await ctx.report_progress(progress=100, total=100, message="Complete")
+        await ctx.report_progress(progress=100, total=100, message="Complete")
 
-            return apply_output_mode(
-                result, output_path, output_mode, tool_name="get_job_details"
-            )
-
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "get_job_details")
-        except Exception as e:
-            raise_tool_error(e, "get_job_details")  # NoReturn
+        return apply_output_mode(
+            result, output_path, output_mode, tool_name="get_job_details"
+        )
 
     @mcp.tool(
         timeout=tool_timeout,
         title="Search Jobs",
+        meta={WRITES_WHEN_META_KEY: ["dismiss_ids", "output_path"]},
         # Not read-only: dismiss_ids dismisses jobs from the account's
         # searches, which LinkedIn offers no way to undo.
         annotations={
@@ -111,6 +107,7 @@ def register_job_tools(
         },
         tags={"job", "search"},
     )
+    @tool_errors
     async def search_jobs(
         keywords: str,
         ctx: Context,
@@ -123,7 +120,7 @@ def register_job_tools(
         easy_apply: bool = False,
         sort_by: str | None = None,
         start: Annotated[int, Field(ge=0)] = 0,
-        dismiss_ids: list[str] | None = None,
+        dismiss_ids: StrList | None = None,
         output_path: str | None = None,
         output_mode: Literal["display", "file", "both"] = "display",
     ) -> dict[str, Any]:
@@ -177,64 +174,59 @@ def register_job_tools(
             stopped. dismissed, present when dismiss_ids was passed, maps each
             id the search met to its outcome.
         """
-        try:
-            # Before the browser, because FastMCP is already timing this call
-            # and the extractor's budget is a fraction of the same figure. A
-            # cold start that spends three of ten seconds left it planning
-            # against eight it no longer had, and the call was cancelled with
-            # every page it had gathered.
-            check_output_target(output_path, output_mode)
-            if dismiss_ids is not None:
-                dismiss_ids = normalize_dismiss_ids(dismiss_ids)
-            started = time.monotonic()
-            extractor = await get_ready_extractor(ctx, tool_name="search_jobs")
-            logger.info(
-                "Searching jobs: keywords='%s', location='%s', max_pages=%d",
-                keywords,
-                location,
-                max_pages,
-            )
+        # Before the browser, because FastMCP is already timing this call
+        # and the extractor's budget is a fraction of the same figure. A
+        # cold start that spends three of ten seconds left it planning
+        # against eight it no longer had, and the call was cancelled with
+        # every page it had gathered.
+        check_output_target(output_path, output_mode)
+        if dismiss_ids is not None:
+            dismiss_ids = normalize_dismiss_ids(dismiss_ids)
+        started = time.monotonic()
+        extractor = await get_ready_extractor(ctx, tool_name="search_jobs")
+        logger.info(
+            "Searching jobs: keywords='%s', location='%s', max_pages=%d",
+            keywords,
+            location,
+            max_pages,
+        )
 
-            await ctx.report_progress(
-                progress=0, total=100, message="Starting job search"
-            )
+        await ctx.report_progress(progress=0, total=100, message="Starting job search")
 
-            result = await extractor.search_jobs(
-                keywords,
-                location=location,
-                max_pages=max_pages,
-                date_posted=date_posted,
-                job_type=job_type,
-                experience_level=experience_level,
-                work_type=work_type,
-                easy_apply=easy_apply,
-                sort_by=sort_by,
-                start=start,
-                dismiss_ids=dismiss_ids,
-                # What is left of the figure FastMCP cancels this call on.
-                tool_timeout=max(0.0, tool_timeout - (time.monotonic() - started)),
-            )
+        result = await extractor.search_jobs(
+            keywords,
+            location=location,
+            max_pages=max_pages,
+            date_posted=date_posted,
+            job_type=job_type,
+            experience_level=experience_level,
+            work_type=work_type,
+            easy_apply=easy_apply,
+            sort_by=sort_by,
+            start=start,
+            dismiss_ids=dismiss_ids,
+            # What is left of the figure FastMCP cancels this call on.
+            tool_timeout=max(0.0, tool_timeout - (time.monotonic() - started)),
+        )
 
-            await ctx.report_progress(progress=100, total=100, message="Complete")
+        await ctx.report_progress(progress=100, total=100, message="Complete")
 
-            return apply_output_mode(
-                result, output_path, output_mode, tool_name="search_jobs"
-            )
-
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "search_jobs")
-        except Exception as e:
-            raise_tool_error(e, "search_jobs")  # NoReturn
+        return apply_output_mode(
+            result, output_path, output_mode, tool_name="search_jobs"
+        )
 
     @mcp.tool(
         timeout=tool_timeout,
         title="Get Saved Jobs",
-        annotations={"readOnlyHint": True, "openWorldHint": True},
+        annotations={
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "openWorldHint": True,
+        },
+        meta={WRITES_WHEN_META_KEY: ["output_path"]},
         tags={"job", "scraping"},
     )
+    @tool_errors
     async def get_saved_jobs(
         ctx: Context,
         max_pages: Annotated[int, Field(ge=1, le=10)] = 3,
@@ -268,30 +260,19 @@ def register_job_tools(
             Dict with url, sections (name -> raw text), job_ids (list of
             numeric job ID strings usable with get_job_details), and optional references.
         """
-        try:
-            check_output_target(output_path, output_mode)
-            extractor = await get_ready_extractor(ctx, tool_name="get_saved_jobs")
-            logger.info("Fetching %s jobs (max_pages=%d)", stage, max_pages)
+        check_output_target(output_path, output_mode)
+        extractor = await get_ready_extractor(ctx, tool_name="get_saved_jobs")
+        logger.info("Fetching %s jobs (max_pages=%d)", stage, max_pages)
 
-            await ctx.report_progress(
-                progress=0, total=100, message="Loading saved jobs"
-            )
+        await ctx.report_progress(progress=0, total=100, message="Loading saved jobs")
 
-            result = await extractor.get_saved_jobs(max_pages=max_pages, stage=stage)
+        result = await extractor.get_saved_jobs(max_pages=max_pages, stage=stage)
 
-            await ctx.report_progress(progress=100, total=100, message="Complete")
+        await ctx.report_progress(progress=100, total=100, message="Complete")
 
-            return apply_output_mode(
-                result, output_path, output_mode, tool_name="get_saved_jobs"
-            )
-
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "get_saved_jobs")
-        except Exception as e:
-            raise_tool_error(e, "get_saved_jobs")  # NoReturn
+        return apply_output_mode(
+            result, output_path, output_mode, tool_name="get_saved_jobs"
+        )
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -299,6 +280,7 @@ def register_job_tools(
         annotations={"readOnlyHint": True, "openWorldHint": True},
         tags={"job", "scraping"},
     )
+    @tool_errors
     async def get_job_apply_url(job_id: str, ctx: Context) -> dict[str, Any]:
         """
         Get how a job posting takes applications, and the employer's application link.
@@ -314,23 +296,13 @@ def register_job_tools(
             external, applied, closed or unknown. url is the employer's
             application link as LinkedIn gives it, for external postings.
         """
-        try:
-            job_id = normalize_job_id(job_id)
-            extractor = await get_ready_extractor(ctx, tool_name="get_job_apply_url")
-            logger.info("Reading apply link: %s", job_id)
-            await ctx.report_progress(
-                progress=0, total=100, message="Opening job posting"
-            )
-            result = await extractor.get_job_apply_url(job_id)
-            await ctx.report_progress(progress=100, total=100, message="Complete")
-            return result
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "get_job_apply_url")
-        except Exception as e:
-            raise_tool_error(e, "get_job_apply_url")  # NoReturn
+        job_id = normalize_job_id(job_id)
+        extractor = await get_ready_extractor(ctx, tool_name="get_job_apply_url")
+        logger.info("Reading apply link: %s", job_id)
+        await ctx.report_progress(progress=0, total=100, message="Opening job posting")
+        result = await extractor.get_job_apply_url(job_id)
+        await ctx.report_progress(progress=100, total=100, message="Complete")
+        return result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -343,6 +315,7 @@ def register_job_tools(
         },
         tags={"job", "scraping"},
     )
+    @tool_errors
     async def get_easy_apply_form(job_id: str, ctx: Context) -> dict[str, Any]:
         """
         Read the questions of a job posting's Easy Apply form, without answering them.
@@ -360,23 +333,13 @@ def register_job_tools(
             Dict with url and apply: {type}. Easy Apply postings add
             form: {steps, complete}.
         """
-        try:
-            job_id = normalize_job_id(job_id)
-            extractor = await get_ready_extractor(ctx, tool_name="get_easy_apply_form")
-            logger.info("Reading Easy Apply form: %s", job_id)
-            await ctx.report_progress(
-                progress=0, total=100, message="Opening job posting"
-            )
-            result = await extractor.get_easy_apply_form(job_id)
-            await ctx.report_progress(progress=100, total=100, message="Complete")
-            return result
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "get_easy_apply_form")
-        except Exception as e:
-            raise_tool_error(e, "get_easy_apply_form")  # NoReturn
+        job_id = normalize_job_id(job_id)
+        extractor = await get_ready_extractor(ctx, tool_name="get_easy_apply_form")
+        logger.info("Reading Easy Apply form: %s", job_id)
+        await ctx.report_progress(progress=0, total=100, message="Opening job posting")
+        result = await extractor.get_easy_apply_form(job_id)
+        await ctx.report_progress(progress=100, total=100, message="Complete")
+        return result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -389,6 +352,7 @@ def register_job_tools(
         },
         tags={"job", "scraping"},
     )
+    @tool_errors
     async def submit_easy_apply(
         job_id: str,
         ctx: Context,
@@ -416,27 +380,15 @@ def register_job_tools(
         Returns:
             Dict with url, apply: {type} and submitted.
         """
-        try:
-            job_id = normalize_job_id(job_id)
-            extractor = await get_ready_extractor(ctx, tool_name="submit_easy_apply")
-            logger.info(
-                "Answering Easy Apply form: %s (submit=%s)", job_id, confirm_submit
-            )
-            await ctx.report_progress(
-                progress=0, total=100, message="Opening job posting"
-            )
-            result = await extractor.submit_easy_apply(
-                job_id, answers, follow_company, confirm_submit
-            )
-            await ctx.report_progress(progress=100, total=100, message="Complete")
-            return result
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "submit_easy_apply")
-        except Exception as e:
-            raise_tool_error(e, "submit_easy_apply")  # NoReturn
+        job_id = normalize_job_id(job_id)
+        extractor = await get_ready_extractor(ctx, tool_name="submit_easy_apply")
+        logger.info("Answering Easy Apply form: %s (submit=%s)", job_id, confirm_submit)
+        await ctx.report_progress(progress=0, total=100, message="Opening job posting")
+        result = await extractor.submit_easy_apply(
+            job_id, answers, follow_company, confirm_submit
+        )
+        await ctx.report_progress(progress=100, total=100, message="Complete")
+        return result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -449,6 +401,7 @@ def register_job_tools(
         },
         tags={"job", "scraping"},
     )
+    @tool_errors
     async def save_job(job_id: str, ctx: Context) -> dict[str, Any]:
         """
         Save a job posting to the authenticated user's saved jobs.
@@ -460,23 +413,13 @@ def register_job_tools(
         Returns:
             Dict with url, job_id, saved (true) and already_saved.
         """
-        try:
-            job_id = normalize_job_id(job_id)
-            extractor = await get_ready_extractor(ctx, tool_name="save_job")
-            logger.info("Saving job %s", job_id)
-            await ctx.report_progress(
-                progress=0, total=100, message="Opening job posting"
-            )
-            result = await extractor.save_job(job_id)
-            await ctx.report_progress(progress=100, total=100, message="Complete")
-            return result
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "save_job")
-        except Exception as e:
-            raise_tool_error(e, "save_job")  # NoReturn
+        job_id = normalize_job_id(job_id)
+        extractor = await get_ready_extractor(ctx, tool_name="save_job")
+        logger.info("Saving job %s", job_id)
+        await ctx.report_progress(progress=0, total=100, message="Opening job posting")
+        result = await extractor.save_job(job_id)
+        await ctx.report_progress(progress=100, total=100, message="Complete")
+        return result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -489,6 +432,7 @@ def register_job_tools(
         },
         tags={"job", "scraping"},
     )
+    @tool_errors
     async def unsave_job(job_id: str, ctx: Context) -> dict[str, Any]:
         """
         Remove a job from the authenticated user's saved jobs.
@@ -500,23 +444,13 @@ def register_job_tools(
         Returns:
             Dict with url, job_id, saved (false) and already_unsaved.
         """
-        try:
-            job_id = normalize_job_id(job_id)
-            extractor = await get_ready_extractor(ctx, tool_name="unsave_job")
-            logger.info("Unsaving job: %s", job_id)
-            await ctx.report_progress(
-                progress=0, total=100, message="Opening saved jobs"
-            )
-            result = await extractor.unsave_job(job_id)
-            await ctx.report_progress(progress=100, total=100, message="Complete")
-            return result
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "unsave_job")
-        except Exception as e:
-            raise_tool_error(e, "unsave_job")  # NoReturn
+        job_id = normalize_job_id(job_id)
+        extractor = await get_ready_extractor(ctx, tool_name="unsave_job")
+        logger.info("Unsaving job: %s", job_id)
+        await ctx.report_progress(progress=0, total=100, message="Opening saved jobs")
+        result = await extractor.unsave_job(job_id)
+        await ctx.report_progress(progress=100, total=100, message="Complete")
+        return result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -529,6 +463,7 @@ def register_job_tools(
         },
         tags={"job", "scraping"},
     )
+    @tool_errors
     async def archive_job(
         job_id: str,
         ctx: Context,
@@ -546,23 +481,13 @@ def register_job_tools(
         Returns:
             Dict with url, job_id, stage, archived (true) and already_archived.
         """
-        try:
-            job_id = normalize_job_id(job_id)
-            extractor = await get_ready_extractor(ctx, tool_name="archive_job")
-            logger.info("Archiving %s job: %s", stage, job_id)
-            await ctx.report_progress(
-                progress=0, total=100, message="Opening job tracker"
-            )
-            result = await extractor.archive_job(job_id, stage=stage)
-            await ctx.report_progress(progress=100, total=100, message="Complete")
-            return result
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "archive_job")
-        except Exception as e:
-            raise_tool_error(e, "archive_job")  # NoReturn
+        job_id = normalize_job_id(job_id)
+        extractor = await get_ready_extractor(ctx, tool_name="archive_job")
+        logger.info("Archiving %s job: %s", stage, job_id)
+        await ctx.report_progress(progress=0, total=100, message="Opening job tracker")
+        result = await extractor.archive_job(job_id, stage=stage)
+        await ctx.report_progress(progress=100, total=100, message="Complete")
+        return result
 
     @mcp.tool(
         timeout=tool_timeout,
@@ -575,6 +500,7 @@ def register_job_tools(
         },
         tags={"job", "scraping"},
     )
+    @tool_errors
     async def dismiss_job(job_id: str, ctx: Context) -> dict[str, Any]:
         """
         Dismiss a job from LinkedIn job search so later searches never show it.
@@ -589,20 +515,10 @@ def register_job_tools(
             Dict with url, job_id, keywords, dismissed (true) and
             already_dismissed.
         """
-        try:
-            job_id = normalize_job_id(job_id)
-            extractor = await get_ready_extractor(ctx, tool_name="dismiss_job")
-            logger.info("Dismissing job %s", job_id)
-            await ctx.report_progress(
-                progress=0, total=100, message="Opening job posting"
-            )
-            result = await extractor.dismiss_job(job_id)
-            await ctx.report_progress(progress=100, total=100, message="Complete")
-            return result
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "dismiss_job")
-        except Exception as e:
-            raise_tool_error(e, "dismiss_job")  # NoReturn
+        job_id = normalize_job_id(job_id)
+        extractor = await get_ready_extractor(ctx, tool_name="dismiss_job")
+        logger.info("Dismissing job %s", job_id)
+        await ctx.report_progress(progress=0, total=100, message="Opening job posting")
+        result = await extractor.dismiss_job(job_id)
+        await ctx.report_progress(progress=100, total=100, message="Complete")
+        return result

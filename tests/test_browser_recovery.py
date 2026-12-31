@@ -149,6 +149,7 @@ class _Singleton:
     """A driver-level browser double: how it reports itself, how its close went."""
 
     def __init__(self, *, lost: str | None = None, close_proves: bool = True):
+        self.page_crashed = False
         self.lost = lost
         self.close_proves = close_proves
         self.closes = 0
@@ -489,13 +490,15 @@ class TestOnADaemonOwner:
         No tool annotations are readable here, which is the cautious reading:
         the frontend is told the outcome is unknown, never to repeat blindly.
         """
-        from linkedin_mcp_server import daemon_liveness
-        from linkedin_mcp_server.daemon_liveness import (
+        from linkedin_mcp_server.daemon import liveness as daemon_liveness
+        from linkedin_mcp_server.daemon.liveness import (
             CALL_HEADER,
             OwnerCallLivenessMiddleware,
             new_call_id,
         )
 
+        daemon_liveness.get_liveness().the_endpoint_is_live()
+        daemon_liveness.get_liveness().serving_as("the-owner")
         marker = new_call_id()
         monkeypatch.setattr(
             "fastmcp.server.dependencies.get_http_headers",
@@ -525,7 +528,6 @@ class TestOnADaemonOwner:
         assert result.structured_content["retry_safe"] is False
         assert runs == ["ran"]
         liveness = daemon_liveness.get_liveness()
-        assert liveness.calls_in_flight() == 0
-        assert liveness._waiting == {}
+        assert not liveness.busy()
         assert lease.held is False
         assert browser.closes == 1

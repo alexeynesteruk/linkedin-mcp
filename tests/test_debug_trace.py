@@ -1,4 +1,8 @@
 import json
+import os
+import subprocess
+import sys
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,7 +15,10 @@ from linkedin_mcp_server.debug_trace import (
     mark_trace_for_retention,
     record_page_trace,
     reset_trace_state_for_testing,
+    should_keep_traces,
+    trace_enabled,
 )
+from linkedin_mcp_server.profile_lease import ProfileLeaseUnavailableError
 
 
 def setup_function():
@@ -65,6 +72,27 @@ def test_explicit_trace_dir_is_preserved(monkeypatch, tmp_path):
     assert trace_dir.exists()
 
 
+@pytest.mark.parametrize(
+    ("value", "enabled", "kept"),
+    [
+        ("", True, False),
+        ("on_error", True, False),
+        ("true", True, False),
+        (" Always ", True, True),
+        ("keep", True, True),
+        ("persist", True, True),
+        ("off", False, False),
+        ("0", False, False),
+    ],
+)
+def test_trace_mode_spellings_keep_their_meaning(monkeypatch, value, enabled, kept):
+    # Whether a run is traced, and whether a successful run's trace is kept.
+    monkeypatch.delenv("LINKEDIN_DEBUG_TRACE_DIR", raising=False)
+    monkeypatch.setenv("LINKEDIN_TRACE_MODE", value)
+
+    assert (trace_enabled(), should_keep_traces()) == (enabled, kept)
+
+
 def test_trace_mode_off_disables_trace_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("USER_DATA_DIR", str(tmp_path / "profile"))
     monkeypatch.setenv("LINKEDIN_TRACE_MODE", "off")
@@ -114,156 +142,132 @@ def test_safe_source_profile_dir_ignores_generic_env_fallback(monkeypatch):
     assert _safe_source_profile_dir() == Path("~/.linkedin-mcp/profile").expanduser()
 
 
-# --- pruning of old run directories -----------------------------------------
+def _aged_run(root: Path, name: str, *, days: float) -> Path:
+    run = root / name
+    run.mkdir(parents=True)
+    log = run / "server.log"
+    log.write_text("x")
+    stamp = time.time() - days * 24 * 60 * 60
+    os.utime(log, (stamp, stamp))
+    os.utime(run, (stamp, stamp))
+    return run
 
-import os  # noqa: E402
-import time  # noqa: E402
 
-from linkedin_mcp_server.debug_trace import prune_trace_runs  # noqa: E402
-from linkedin_mcp_server.profile_claim import ensure_profile_claim  # noqa: E402
-
-_DAY = 86400.0
-
-
-def _point_trace_at(monkeypatch, profile: Path) -> None:
-    """The conftest pins this module's view of the profile root; move it."""
+def _use_profile(monkeypatch, profile: Path) -> None:
     monkeypatch.setattr(
         "linkedin_mcp_server.debug_trace.get_source_profile_dir", lambda: profile
     )
 
 
-def _claimed_root(monkeypatch, tmp_path) -> Path:
-    """An owned auth root with an existing trace-runs directory."""
-    profile = tmp_path / "profile"
-    monkeypatch.setenv("USER_DATA_DIR", str(profile))
-    _point_trace_at(monkeypatch, profile)
-    ensure_profile_claim(profile)
+def test_a_new_run_removes_runs_left_behind_long_ago(monkeypatch, tmp_path):
+    _use_profile(monkeypatch, tmp_path / "profile")
     root = tmp_path / "trace-runs"
-    root.mkdir()
-    return root
-
-
-def _run(root: Path, name: str, age_days: float) -> Path:
-    path = root / name
-    path.mkdir()
-    (path / "trace.jsonl").write_text("{}\n")
-    stamp = time.time() - age_days * _DAY
-    os.utime(path, (stamp, stamp))
-    return path
-
-
-def test_prune_removes_runs_older_than_the_age_limit(monkeypatch, tmp_path):
-    root = _claimed_root(monkeypatch, tmp_path)
-    old = _run(root, "run-abcd1234", age_days=30)
-    fresh = _run(root, "run-wxyz_789", age_days=1)
-
-    removed = prune_trace_runs(root)
-
-    assert removed == [old]
-    assert not old.exists()
-    assert fresh.exists()
-
-
-def test_prune_keeps_only_the_newest_runs_by_count(monkeypatch, tmp_path):
-    root = _claimed_root(monkeypatch, tmp_path)
-    runs = [_run(root, f"run-aaaaaa{i:02d}", age_days=i / 10) for i in range(6)]
-
-    prune_trace_runs(root, keep=3)
-
-    assert [p.exists() for p in runs] == [True, True, True, False, False, False]
-
-
-def test_prune_never_removes_the_current_run(monkeypatch, tmp_path):
-    root = _claimed_root(monkeypatch, tmp_path)
-    current = _run(root, "run-current1", age_days=90)
-
-    assert prune_trace_runs(root, keep_dir=current) == []
-    assert current.exists()
-
-
-def test_prune_only_touches_directories_named_like_its_own(monkeypatch, tmp_path):
-    root = _claimed_root(monkeypatch, tmp_path)
-    lookalikes = [
-        _run(root, "run-abcd12345", age_days=90),  # nine characters
-        _run(root, "run-ABCD1234", age_days=90),  # outside mkdtemp's alphabet
-        _run(root, "keep-abcd1234", age_days=90),
-        _run(root, "run-abcd123", age_days=90),
-    ]
-    stray = root / "run-file0001"
-    stray.write_text("not a directory")
-    os.utime(stray, (0, 0))
-
-    assert prune_trace_runs(root) == []
-    assert all(p.exists() for p in [*lookalikes, stray])
-
-
-def test_prune_does_not_follow_or_remove_a_symlinked_run(monkeypatch, tmp_path):
-    root = _claimed_root(monkeypatch, tmp_path)
-    target = tmp_path / "precious"
-    target.mkdir()
-    (target / "keep.txt").write_text("data")
-    link = root / "run-linked01"
-    link.symlink_to(target, target_is_directory=True)
-
-    assert prune_trace_runs(root, max_age_days=0) == []
-    assert link.is_symlink()
-    assert (target / "keep.txt").read_text() == "data"
-
-
-def test_prune_refuses_a_symlinked_trace_root(monkeypatch, tmp_path):
-    root = _claimed_root(monkeypatch, tmp_path)
-    root.rmdir()
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    old = _run(elsewhere, "run-abcd1234", age_days=90)
-    root.symlink_to(elsewhere, target_is_directory=True)
-
-    assert prune_trace_runs(root) == []
-    assert old.exists()
-
-
-def test_prune_ignores_a_directory_that_is_not_the_trace_root(monkeypatch, tmp_path):
-    _claimed_root(monkeypatch, tmp_path)
-    other = tmp_path / "other"
-    other.mkdir()
-    old = _run(other, "run-abcd1234", age_days=90)
-
-    assert prune_trace_runs(other) == []
-    assert old.exists()
-
-
-def test_prune_leaves_an_unowned_profile_root_alone(monkeypatch, tmp_path):
-    """No claim marker on this root: the ownership guard refuses, so nothing is
-    deleted. (The autouse fixture claims only its own tmp profile.)"""
-    foreign = tmp_path / "foreign"
-    foreign.mkdir()
-    (foreign / "somebody-elses-file").write_text("x")
-    monkeypatch.setenv("USER_DATA_DIR", str(foreign / "profile"))
-    _point_trace_at(monkeypatch, foreign / "profile")
-    root = foreign / "trace-runs"
-    root.mkdir()
-    old = _run(root, "run-abcd1234", age_days=90)
-
-    assert prune_trace_runs(root) == []
-    assert old.exists()
-
-
-def test_a_new_process_run_prunes_the_stale_ones(monkeypatch, tmp_path):
-    root = _claimed_root(monkeypatch, tmp_path)
-    old = _run(root, "run-abcd1234", age_days=90)
+    stale = _aged_run(root, "run-stale", days=30)
+    recent = _aged_run(root, "run-recent", days=1)
+    foreign = _aged_run(root, "notes", days=30)
 
     trace_dir = get_trace_dir()
 
-    assert trace_dir is not None and trace_dir.exists()
-    assert not old.exists()
+    assert trace_dir is not None and trace_dir.parent == root.resolve()
+    assert not stale.exists()
+    assert recent.exists() and foreign.exists()
 
 
-def test_a_prune_failure_never_breaks_trace_setup(monkeypatch, tmp_path):
-    _claimed_root(monkeypatch, tmp_path)
+def test_a_quiet_run_of_a_live_server_is_kept(monkeypatch, tmp_path):
+    """Another server that has logged nothing for weeks still owns its run."""
+    _use_profile(monkeypatch, tmp_path / "profile")
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "USER_DATA_DIR": str(tmp_path / "profile"),
+    }
+    env.pop("LINKEDIN_DEBUG_TRACE_DIR", None)
+    env.pop("LINKEDIN_TRACE_MODE", None)
+    other = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "from linkedin_mcp_server.debug_trace import get_trace_dir;"
+            "print(get_trace_dir(), flush=True); input()",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env=env,
+        text=True,
+    )
+    try:
+        assert other.stdout is not None
+        quiet = Path(other.stdout.readline().strip())
+        assert quiet.parent == (tmp_path / "trace-runs").resolve()
+        stamp = time.time() - 30 * 24 * 60 * 60
+        for path in (*quiet.iterdir(), quiet):
+            os.utime(path, (stamp, stamp))
 
-    def boom(*_args, **_kwargs):
-        raise RuntimeError("disk on fire")
+        get_trace_dir()
 
-    monkeypatch.setattr("linkedin_mcp_server.debug_trace.prune_trace_runs", boom)
+        assert quiet.exists()
+    finally:
+        other.communicate("\n", timeout=30)
 
-    assert get_trace_dir() is not None
+
+def test_a_run_that_could_not_be_locked_is_kept(monkeypatch, tmp_path):
+    """Its server may still be alive once locking works again."""
+    _use_profile(monkeypatch, tmp_path / "profile")
+
+    def unavailable(fd: int, *, exclusive: bool) -> bool:
+        raise ProfileLeaseUnavailableError("no locks here")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("linkedin_mcp_server.debug_trace.try_lock", unavailable)
+        unlocked = get_trace_dir()
+    assert unlocked is not None
+    stamp = time.time() - 30 * 24 * 60 * 60
+    for path in (*unlocked.iterdir(), unlocked):
+        os.utime(path, (stamp, stamp))
+    reset_trace_state_for_testing()
+
+    get_trace_dir()
+
+    assert unlocked.exists()
+
+
+def test_a_run_still_being_written_is_kept(monkeypatch, tmp_path):
+    _use_profile(monkeypatch, tmp_path / "profile")
+    live = _aged_run(tmp_path / "trace-runs", "run-live", days=30)
+    (live / "server.log").write_text("still logging")
+
+    get_trace_dir()
+
+    assert live.exists()
+
+
+def test_runs_under_a_root_this_server_does_not_own_are_left_alone(
+    monkeypatch, tmp_path
+):
+    # Not tmp_path/profile, which the isolation fixture claims.
+    profile = tmp_path / "elsewhere" / "profile"
+    profile.mkdir(parents=True)
+    (profile / "someone-elses-file").write_text("x")
+    _use_profile(monkeypatch, profile)
+    stale = _aged_run(tmp_path / "elsewhere" / "trace-runs", "run-stale", days=30)
+
+    get_trace_dir()
+
+    assert stale.exists()
+
+
+def test_a_linked_trace_root_is_not_pruned(monkeypatch, tmp_path):
+    _use_profile(monkeypatch, tmp_path / "profile")
+    elsewhere = tmp_path / "elsewhere"
+    stale = _aged_run(elsewhere, "run-stale", days=30)
+    try:
+        (tmp_path / "trace-runs").symlink_to(elsewhere, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"this runner cannot create symlinks: {exc}")
+
+    get_trace_dir()
+
+    assert stale.exists()

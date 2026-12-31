@@ -8,9 +8,10 @@ updated by opening a PR there. The two are routinely confused, including once
 on the branch that added this file, so the distinction is written down rather
 than assumed.
 
-Nothing in the release publishes this file, so nothing in the release notices
-when it goes wrong either: it can sit in the repository for months naming
-something that was never released, and the first sign is a rejected publish.
+The release publishes this file after the tag and the Docker image exist, and
+a registry version cannot change once published. A wrong entry therefore
+surfaces as a failed ``mcp-registry`` job in the release run, after PyPI and
+Docker already carry the version.
 
 The registry's own checks are the reason most of these rules exist. Publishing
 proves that the publisher owns each package, and it proves it differently per
@@ -37,21 +38,17 @@ ownership error rather than a formatting one. Measured against
 from __future__ import annotations
 
 import json
-import shlex
 import re
+import shlex
 import tomllib
 from pathlib import Path
 from typing import Any
 
 import pytest
-from packaging.version import Version
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-_SERVER_JSON = _REPO_ROOT / "server.json"
+_SERVER_JSON = _REPO_ROOT / ".github" / "mcp" / "server.json"
 _README = _REPO_ROOT / "README.md"
-_RELEASE_WORKFLOW = (_REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
-    encoding="utf-8"
-)
 _DOCKERFILE = _REPO_ROOT / "Dockerfile"
 
 # The GitHub namespace the registry grants after a GitHub login. It is derived
@@ -107,7 +104,7 @@ def test_description_fits_the_registry_limit(server: dict[str, Any]) -> None:
     """The schema caps ``description`` at 100 characters.
 
     A longer one is refused at publish time, which is the worst moment to find
-    out: the publish is the one step that is taken deliberately and rarely.
+    out: the publish runs after PyPI and Docker already carry the version.
     """
     assert len(server["description"]) <= 100
 
@@ -198,62 +195,43 @@ def test_versions_agree_inside_the_file(server: dict[str, Any]) -> None:
     """The three version sites move together or the sync missed one.
 
     ``server.json`` spells the version three times, once inside an image
-    reference. The release job rewrites all three; a hand edit reaches whichever
-    one the author was looking at.
+    reference. ``scripts/prepare_release.py`` rewrites all three; a hand edit
+    reaches whichever one the author was looking at.
     """
     version = server["version"]
     assert _package(server, "pypi")["version"] == version
     assert _package(server, "oci")["identifier"].endswith(f":{version}")
 
 
-def test_the_file_never_runs_ahead_of_the_project(
+def test_the_file_carries_the_project_version(
     server: dict[str, Any], pyproject: dict[str, Any]
 ) -> None:
-    """Behind is the normal state between a bump and its release commit.
+    """The bump pull request carries this file at the new version.
 
-    ``uv version --bump`` changes ``pyproject.toml`` and ``uv.lock`` and nothing
-    else, and ``server.json`` catches up in the ``prepare-release`` job after
-    that PR merges. Requiring equality against ``pyproject.toml`` here therefore
-    fails the bump PR, which blocks the merge, which stops the job that would
-    have made it equal.
-
-    Ahead is the state that cannot be reached honestly, because nothing writes
-    this file except that job and a person.
+    ``uv version --bump`` changes ``pyproject.toml`` and ``uv.lock``, and
+    ``scripts/prepare_release.py`` writes the version here in the same pull
+    request. The release publishes the merged commit as it is, so a file
+    behind ``pyproject.toml`` would ship a registry entry naming the previous
+    release.
     """
-    assert Version(server["version"]) <= Version(pyproject["project"]["version"])
+    assert server["version"] == pyproject["project"]["version"]
 
 
-def test_the_file_moves_with_the_bundle(
-    server: dict[str, Any], manifest: dict[str, Any]
-) -> None:
-    """An upper bound alone lets a missed sync sit here forever.
-
-    Behind ``pyproject.toml`` is legitimate only until the release job runs, and
-    nothing above says when that was. ``manifest.json`` does: the same job, the
-    same commit, and it is equally behind during the bump PR. So the two are
-    equal in every honest state, and a release that skipped this file alone
-    breaks that equality instead of passing quietly for the rest of the
-    project's life.
-    """
-    assert server["version"] == manifest["version"]
-
-
-def test_only_package_types_the_release_job_versions_are_declared(
+def test_only_package_types_the_sync_versions_are_declared(
     server: dict[str, Any],
 ) -> None:
-    """A third package type would stop the release after PyPI has published.
+    """A third package type needs a rule for where its version sits.
 
-    ``prepare-release`` runs after ``publish-pypi``, so a type the rewrite has
-    no branch for ends the workflow with the distribution already immutable on
-    PyPI and with no tag, image, bundle or release beside it. Adding a package
-    here is the moment to notice, and the two the job knows are named below
-    rather than grepped out of it: searching the step for the string proves
-    only that the string is there, and a branch emptied to `pass` passed.
+    ``scripts/prepare_release.py`` versions a PyPI package by its ``version``
+    and an OCI image by the tag in its identifier, and refuses any other type.
+    Adding a package here is the moment to teach it, and the two it knows are
+    named below rather than read out of it: searching the script for the string
+    proves only that the string is there.
     """
     declared = {package["registryType"] for package in server["packages"]}
     assert declared == {"pypi", "oci"}, (
-        f"{sorted(declared - {'pypi', 'oci'})} would reach a release job that "
-        "cannot version them; teach the `Update server.json version` step first"
+        f"{sorted(declared - {'pypi', 'oci'})} has no version rule; teach "
+        "scripts/prepare_release.py first"
     )
 
 
@@ -323,24 +301,25 @@ def test_oci_identifier_names_the_published_image(server: dict[str, Any]) -> Non
     assert repository == "docker.io/stickerdaniel/linkedin-mcp-server"
 
 
-def test_neither_registry_entry_offers_a_proxy(
+def test_proxy_settings_match_the_bundle(
     server: dict[str, Any], manifest: dict[str, Any]
 ) -> None:
-    """The bundle and both registry packages must agree that no proxy is asked for."""
-    user_config = manifest.get("user_config") or {}
-    assert not any(name.startswith("proxy_") for name in user_config)
+    """Retired proxy knobs must stay out of both published contracts."""
+    assert not any(key.startswith("proxy_") for key in manifest["user_config"])
     for package in server["packages"]:
-        declared = {v["name"] for v in package.get("environmentVariables", [])}
-        assert not any(name.startswith("PROXY_") for name in declared), declared
+        assert not any(
+            v["name"].startswith("PROXY_")
+            for v in package.get("environmentVariables", [])
+        )
 
 
-def test_file_is_in_the_form_the_release_job_writes(server: dict[str, Any]) -> None:
+def test_file_is_in_the_form_the_sync_writes(server: dict[str, Any]) -> None:
     """Hand edits keep the format the version sync produces.
 
-    That job reparses the file and writes it back with ``json.dumps(indent=2)``.
-    If the checked-in file is formatted any other way, the release commit
-    carries a whole-file reformat on top of the version change, and the diff
-    that should be three lines stops being reviewable.
+    ``scripts/prepare_release.py`` reparses the file and writes it back with
+    ``json.dumps(indent=2)``. If the checked-in file is formatted any other way,
+    the bump pull request carries a whole-file reformat on top of the version
+    change, and the diff that should be three lines stops being reviewable.
     """
     canonical = json.dumps(server, indent=2, ensure_ascii=False) + "\n"
     assert _SERVER_JSON.read_text(encoding="utf-8") == canonical

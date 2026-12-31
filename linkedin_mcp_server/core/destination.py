@@ -25,6 +25,13 @@ LINKEDIN_HOST_PATTERN = _LINKEDIN_HOST.pattern
 # evaluation, before it clicks, whether the document it is about to act on is
 # LinkedIn's: the address Python saw belongs to a moment that has passed. Called
 # as `(href, hostPattern)` with LINKEDIN_HOST_PATTERN.
+#
+# The two agree on browser-serialized addresses, which is all a page script is
+# ever handed (`location.href`); `tests/test_off_linkedin_landing_dom.py` holds
+# them to the same answers there. On raw strings they can differ, because the
+# browser's parser normalizes what urllib keeps: IDN, percent-encoded hosts and
+# Unicode separators. The `@` rule below is the one difference a raw string
+# exposed that was cheap to close.
 LINKEDIN_LANDING_JS = r"""(href, hostPattern) => {
     let url;
     try {
@@ -53,8 +60,8 @@ _OWNER_DOCUMENT_ADDRESS_JS = "element => element.ownerDocument.location.href"
 def is_linkedin_landing(url: object) -> bool:
     """Return whether *url*, a page's address, is a document LinkedIn served.
 
-    A document without a host is never one. ``about:blank``, ``data:`` and
-    ``chrome-error://`` are what an interrupted navigation and an enterprise
+    A document without a host is never one. `about:blank`, `data:` and
+    `chrome-error://` are what an interrupted navigation and an enterprise
     proxy clearing the page leave behind, and calling them LinkedIn's would let
     an empty page pass as a signed-in feed. Nothing here is asked about a
     relative address: a page's own address is always absolute.
@@ -141,7 +148,7 @@ def raise_if_off_linkedin(url: object) -> None:
 @asynccontextmanager
 async def linkedin_element(
     locator: Any, *, timeout: float | None = None
-) -> AsyncGenerator[Any, None]:
+) -> AsyncGenerator[Any]:
     """Resolve *locator* to one element, yielded only from a LinkedIn document.
 
     Act through the yielded handle, never through the locator. A locator
@@ -153,12 +160,6 @@ async def linkedin_element(
         OffLinkedInLandingError: When the element's own document is not
             LinkedIn's.
     """
-    if not callable(getattr(type(locator), "element_handle", None)):
-        page_url = getattr(getattr(locator, "page", None), "url", None)
-        if isinstance(page_url, str):
-            raise_if_off_linkedin(page_url)
-        yield locator
-        return
     if timeout is None:
         handle = await locator.element_handle()
     else:
@@ -168,7 +169,7 @@ async def linkedin_element(
 
 
 @asynccontextmanager
-async def linkedin_handle(handle: Any) -> AsyncGenerator[Any, None]:
+async def linkedin_handle(handle: Any) -> AsyncGenerator[Any]:
     """Yield an element *handle* already resolved, only if its document is LinkedIn's.
 
     For an element no locator names, such as the one that has focus. Disposes

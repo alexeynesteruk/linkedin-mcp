@@ -5,7 +5,8 @@ import unittest
 from typing import cast
 from unittest.mock import patch
 
-from patchright.async_api import Error as PlaywrightError, Page
+from patchright.async_api import Error as PlaywrightError
+from patchright.async_api import Page
 
 from linkedin_mcp_server.bootstrap import RuntimePolicy
 from linkedin_mcp_server.core.auth import (
@@ -150,3 +151,12 @@ class RememberedSignInTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+async def test_a_stalled_document_read_respects_the_sign_in_deadline():
+    from unittest.mock import MagicMock
+
+    page = MagicMock(url=_LOGIN)
+    page.evaluate = lambda _script: asyncio.Event().wait()
+    async with asyncio.timeout(1):
+        assert not await wait_for_remembered_sign_in(page, timeout=20)

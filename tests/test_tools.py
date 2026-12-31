@@ -1,20 +1,30 @@
 import asyncio
+import json
 import logging
-from typing import Any, Callable, Coroutine, cast
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from typing import Any, Callable, Coroutine, Literal, NoReturn, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import anyio
+import pydantic
 import pytest
-from fastmcp import FastMCP
+from fastmcp import Context, FastMCP
+from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.tools import FunctionTool
+from hypothesis import given
+from hypothesis import strategies as st
+from property_strategies import known_job_addresses, references
 
 from linkedin_mcp_server.callbacks import MCPContextProgressCallback
-from linkedin_mcp_server.config.schema import DEFAULT_TOOL_TIMEOUT_SECONDS
-from linkedin_mcp_server.scraping.contracts import (
-    INVALID_MESSAGE_CONTROL_REASON,
+from linkedin_mcp_server.error_handler import CodedToolError, ErrorCode
+from linkedin_mcp_server.linkedin import LinkedInExtractor
+from linkedin_mcp_server.linkedin.contracts import (
     RATE_LIMITED_SECTION_TEXT,
     SEND_INTERRUPTED_WARNING,
+    ExtractedSection,
 )
-from linkedin_mcp_server.scraping.contracts import ExtractedSection
 
 
 async def get_tool_fn(
@@ -27,39 +37,39 @@ async def get_tool_fn(
     return cast(FunctionTool, tool).fn
 
 
-def _make_mock_extractor(scrape_result: dict) -> MagicMock:
+def _make_mock_extractor(result: dict) -> MagicMock:
     """Create a mock LinkedInExtractor that returns the given result."""
     mock = MagicMock()
-    mock.scrape_person = AsyncMock(return_value=scrape_result)
-    mock.connect_with_person = AsyncMock(return_value=scrape_result)
-    mock.scrape_company = AsyncMock(return_value=scrape_result)
-    mock.scrape_job = AsyncMock(return_value=scrape_result)
-    mock.search_jobs = AsyncMock(return_value=scrape_result)
-    mock.get_saved_jobs = AsyncMock(return_value=scrape_result)
-    mock.get_job_apply_url = AsyncMock(return_value=scrape_result)
-    mock.get_easy_apply_form = AsyncMock(return_value=scrape_result)
-    mock.submit_easy_apply = AsyncMock(return_value=scrape_result)
-    mock.save_job = AsyncMock(return_value=scrape_result)
-    mock.unsave_job = AsyncMock(return_value=scrape_result)
-    mock.archive_job = AsyncMock(return_value=scrape_result)
-    mock.dismiss_job = AsyncMock(return_value=scrape_result)
-    mock.search_people = AsyncMock(return_value=scrape_result)
-    mock.get_sidebar_profiles = AsyncMock(return_value=scrape_result)
-    mock.get_inbox = AsyncMock(return_value=scrape_result)
-    mock.get_conversation = AsyncMock(return_value=scrape_result)
-    mock.search_conversations = AsyncMock(return_value=scrape_result)
-    mock.archive_conversation = AsyncMock(return_value=scrape_result)
-    mock.send_message = AsyncMock(return_value=scrape_result)
-    mock.reply_to_conversation = AsyncMock(return_value=scrape_result)
-    mock.get_my_profile = AsyncMock(return_value=scrape_result)
-    mock.get_my_analytics = AsyncMock(return_value=scrape_result)
-    mock.search_companies = AsyncMock(return_value=scrape_result)
-    mock.search_posts = AsyncMock(return_value=scrape_result)
-    mock.get_notifications = AsyncMock(return_value=scrape_result)
-    mock.get_post_comments = AsyncMock(return_value=scrape_result)
-    mock.get_company_employees = AsyncMock(return_value=scrape_result)
-    mock.get_pending_invitations = AsyncMock(return_value=scrape_result)
-    mock.withdraw_invitation = AsyncMock(return_value=scrape_result)
+    mock.read_person = AsyncMock(return_value=result)
+    mock.connect_with_person = AsyncMock(return_value=result)
+    mock.read_company = AsyncMock(return_value=result)
+    mock.read_job = AsyncMock(return_value=result)
+    mock.search_jobs = AsyncMock(return_value=result)
+    mock.get_saved_jobs = AsyncMock(return_value=result)
+    mock.get_job_apply_url = AsyncMock(return_value=result)
+    mock.save_job = AsyncMock(return_value=result)
+    mock.unsave_job = AsyncMock(return_value=result)
+    mock.archive_job = AsyncMock(return_value=result)
+    mock.dismiss_job = AsyncMock(return_value=result)
+    mock.get_easy_apply_form = AsyncMock(return_value=result)
+    mock.submit_easy_apply = AsyncMock(return_value=result)
+    mock.search_people = AsyncMock(return_value=result)
+    mock.get_sidebar_profiles = AsyncMock(return_value=result)
+    mock.get_pending_invitations = AsyncMock(return_value=result)
+    mock.withdraw_invitation = AsyncMock(return_value=result)
+    mock.get_notifications = AsyncMock(return_value=result)
+    mock.get_post_comments = AsyncMock(return_value=result)
+    mock.get_my_analytics = AsyncMock(return_value=result)
+    mock.get_inbox = AsyncMock(return_value=result)
+    mock.get_conversation = AsyncMock(return_value=result)
+    mock.search_conversations = AsyncMock(return_value=result)
+    mock.archive_conversation = AsyncMock(return_value=result)
+    mock.send_message = AsyncMock(return_value=result)
+    mock.reply_to_conversation = AsyncMock(return_value=result)
+    mock.get_my_profile = AsyncMock(return_value=result)
+    mock.search_companies = AsyncMock(return_value=result)
+    mock.search_posts = AsyncMock(return_value=result)
+    mock.get_company_employees = AsyncMock(return_value=result)
     mock.extract_page = AsyncMock(
         return_value=ExtractedSection(text="some text", references=[])
     )
@@ -72,10 +82,10 @@ _TOOL_MODULES = (
     "company",
     "job",
     "messaging",
-    "network",
     "feed",
     "post",
     "analytics",
+    "network",
 )
 
 
@@ -116,7 +126,7 @@ def serve_extractor(monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], AsyncMoc
         (
             "person",
             "connect_with_person",
-            {"linkedin_username": "alice", "note": "  \n "},
+            {"linkedin_username": "alice", "note": "   "},
             "Note must contain non-whitespace characters",
         ),
         (
@@ -125,14 +135,6 @@ def serve_extractor(monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], AsyncMoc
             {"linkedin_username": "alice", "note": "Hi\x00there"},
             "Note must not contain control characters",
         ),
-        (
-            "person",
-            "connect_with_person",
-            {"linkedin_username": "alice", "note": "Hi\u2028there"},
-            "Note must not contain control characters",
-        ),
-        ("messaging", "search_conversations", {"keywords": "   "}, "keywords"),
-        ("messaging", "search_conversations", {"keywords": ""}, "keywords"),
         (
             "person",
             "get_sidebar_profiles",
@@ -144,6 +146,18 @@ def serve_extractor(monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], AsyncMoc
             "search_people",
             {"keywords": "engineer", "current_company": "SAP"},
             "numeric LinkedIn company URN id",
+        ),
+        (
+            "person",
+            "search_people",
+            {"keywords": "engineer", "location": "New York"},
+            "numeric LinkedIn geo URN id",
+        ),
+        (
+            "person",
+            "search_people",
+            {"keywords": "", "connection_of": "williamhgates"},
+            "LinkedIn profile id",
         ),
         (
             "company",
@@ -183,12 +197,6 @@ def serve_extractor(monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], AsyncMoc
         ),
         (
             "job",
-            "submit_easy_apply",
-            {"job_id": "/feed/", "confirm_submit": True},
-            "job_id is not a LinkedIn id",
-        ),
-        (
-            "job",
             "save_job",
             {"job_id": "/feed/"},
             "job_id is not a LinkedIn id",
@@ -213,9 +221,9 @@ def serve_extractor(monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], AsyncMoc
         ),
         (
             "job",
-            "search_jobs",
-            {"keywords": "python", "dismiss_ids": ["111", "/feed/"]},
-            "dismiss_ids holds '/feed/'",
+            "submit_easy_apply",
+            {"job_id": "/feed/", "confirm_submit": True},
+            "job_id is not a LinkedIn id",
         ),
         (
             "post",
@@ -236,28 +244,22 @@ def serve_extractor(monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], AsyncMoc
             "Invalid sort_by",
         ),
         (
-            "feed",
-            "get_post_comments",
-            {"post_url": "https://www.linkedin.com/in/alice/"},
-            "not a LinkedIn post permalink",
+            "messaging",
+            "reply_to_conversation",
+            {"thread_id": "/feed/", "message": "Hello", "confirm_send": False},
+            "thread_id is not a LinkedIn id",
         ),
         (
-            "feed",
-            "get_post_comments",
-            {"post_url": "https://evil.example/feed/update/urn:li:activity:1/"},
-            "not a LinkedIn post permalink",
+            "messaging",
+            "reply_to_conversation",
+            {"thread_id": "2+abc", "message": "Hello", "confirm_send": False},
+            "thread_id is not a LinkedIn id",
         ),
         (
-            "network",
-            "withdraw_invitation",
-            {"linkedin_username": "/feed/"},
-            "not a personal profile",
-        ),
-        (
-            "network",
-            "withdraw_invitation",
-            {"linkedin_username": "me"},
-            "alias for the signed-in member",
+            "job",
+            "search_jobs",
+            {"keywords": "python", "dismiss_ids": ["111", "/feed/"]},
+            "dismiss_ids holds '/feed/'",
         ),
         (
             "messaging",
@@ -276,24 +278,6 @@ def serve_extractor(monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], AsyncMoc
             "get_conversation",
             {"linkedin_username": "alice", "thread_id": "/feed/"},
             "thread_id is not a LinkedIn id",
-        ),
-        (
-            "messaging",
-            "archive_conversation",
-            {"thread_id": "/feed/"},
-            "thread_id is not a LinkedIn id",
-        ),
-        (
-            "messaging",
-            "reply_to_conversation",
-            {"thread_id": "/feed/", "message": "Hello", "confirm_send": False},
-            "thread_id is not a LinkedIn id",
-        ),
-        (
-            "messaging",
-            "reply_to_conversation",
-            {"thread_id": "2+abc", "message": "Hello", "confirm_send": False},
-            "thread_id is not a LinkedIn messaging thread id",
         ),
         (
             "messaging",
@@ -340,48 +324,15 @@ def serve_extractor(monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], AsyncMoc
         ),
         (
             "messaging",
-            "send_message",
-            {
-                "linkedin_username": "alice",
-                "thread_id": "/feed/",
-                "message": "Hello",
-                "confirm_send": False,
-            },
-            "thread_id is not a LinkedIn id",
+            "search_conversations",
+            {"keywords": "  "},
+            "keywords",
         ),
         (
             "messaging",
-            "send_message",
-            {
-                "linkedin_username": "alice",
-                "thread_id": "urn:li:msg_conversation:(urn:li:fsd_profile:A,2-b)",
-                "message": "Hello",
-                "confirm_send": False,
-            },
-            "thread_id is not a LinkedIn messaging thread id",
-        ),
-        (
-            "messaging",
-            "send_message",
-            {
-                "linkedin_username": "alice",
-                "thread_id": "",
-                "message": "Hello",
-                "confirm_send": False,
-            },
-            "thread_id is not a LinkedIn id",
-        ),
-        (
-            "messaging",
-            "send_message",
-            {
-                "linkedin_username": "alice",
-                "profile_urn": "ACoAAB",
-                "thread_id": "2-abc",
-                "message": "Hello",
-                "confirm_send": False,
-            },
-            "profile_urn cannot be combined with thread_id",
+            "search_conversations",
+            {"keywords": ""},
+            "keywords",
         ),
     ],
 )
@@ -391,19 +342,15 @@ async def test_invalid_reference_is_rejected_before_extractor(
     from fastmcp.exceptions import ToolError
 
     from linkedin_mcp_server.tools.company import register_company_tools
-    from linkedin_mcp_server.tools.feed import register_feed_tools
     from linkedin_mcp_server.tools.job import register_job_tools
     from linkedin_mcp_server.tools.messaging import register_messaging_tools
-    from linkedin_mcp_server.tools.network import register_network_tools
     from linkedin_mcp_server.tools.person import register_person_tools
     from linkedin_mcp_server.tools.post import register_post_tools
 
     register_by_module = {
-        "feed": register_feed_tools,
         "company": register_company_tools,
         "job": register_job_tools,
         "messaging": register_messaging_tools,
-        "network": register_network_tools,
         "person": register_person_tools,
         "post": register_post_tools,
     }
@@ -418,64 +365,61 @@ async def test_invalid_reference_is_rejected_before_extractor(
     ready.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    ("module_name", "tool_name", "arguments"),
-    [
-        ("person", "get_person_profile", {"linkedin_username": "alice"}),
-        ("person", "search_people", {"keywords": "engineer"}),
-        ("person", "connect_with_person", {"linkedin_username": "alice"}),
-        ("person", "get_sidebar_profiles", {"linkedin_username": "alice"}),
-        ("person", "get_my_profile", {}),
-        ("company", "get_company_profile", {"company_name": "anthropic"}),
-        ("company", "get_company_posts", {"company_name": "anthropic"}),
-        ("company", "search_companies", {"keywords": "fintech"}),
-        ("company", "get_company_employees", {"company_name": "anthropic"}),
-        ("job", "get_job_details", {"job_id": "4252026496"}),
-        ("job", "search_jobs", {"keywords": "python"}),
-        ("job", "get_saved_jobs", {}),
-        ("job", "get_job_apply_url", {"job_id": "4252026496"}),
-        ("job", "get_easy_apply_form", {"job_id": "4252026496"}),
-        ("job", "submit_easy_apply", {"job_id": "4252026496"}),
-        ("job", "save_job", {"job_id": "4252026496"}),
-        ("job", "unsave_job", {"job_id": "4252026496"}),
-        ("job", "archive_job", {"job_id": "4252026496"}),
-        ("job", "dismiss_job", {"job_id": "4252026496"}),
-        ("messaging", "get_inbox", {}),
-        ("messaging", "get_conversation", {"linkedin_username": "alice"}),
-        ("messaging", "search_conversations", {"keywords": "hello"}),
-        ("messaging", "archive_conversation", {"thread_id": "2-abc=="}),
-        (
-            "messaging",
-            "reply_to_conversation",
-            {"thread_id": "2-abc==", "message": "Hello", "confirm_send": False},
-        ),
-        (
-            "messaging",
-            "send_message",
-            {"linkedin_username": "alice", "message": "Hello", "confirm_send": False},
-        ),
-        ("network", "get_pending_invitations", {}),
-        ("network", "withdraw_invitation", {"linkedin_username": "alice"}),
-        (
-            "messaging",
-            "send_message",
-            {
-                "linkedin_username": "alice",
-                "message": "Hello",
-                "confirm_send": False,
-                "thread_id": "2-abc==",
-            },
-        ),
-        ("feed", "get_feed", {}),
-        ("feed", "get_notifications", {}),
-        (
-            "feed",
-            "get_post_comments",
-            {"post_url": "urn:li:activity:7203847123456789012"},
-        ),
-        ("post", "search_posts", {"keywords": "python"}),
-    ],
-)
+#: One call per registered tool that passes boundary validation, so the tool
+#: reaches its readiness call. `test_the_valid_calls_name_every_tool` keeps it
+#: complete, which is what makes the tests below cover a tool added later.
+_A_VALID_CALL = [
+    ("network", "get_pending_invitations", {}),
+    ("network", "withdraw_invitation", {"linkedin_username": "alice"}),
+    ("feed", "get_notifications", {}),
+    ("feed", "get_post_comments", {"post_url": "urn:li:activity:1234567890123456789"}),
+    ("analytics", "get_my_analytics", {}),
+    ("person", "get_person_profile", {"linkedin_username": "alice"}),
+    ("person", "search_people", {"keywords": "engineer"}),
+    ("person", "connect_with_person", {"linkedin_username": "alice"}),
+    ("person", "get_sidebar_profiles", {"linkedin_username": "alice"}),
+    ("person", "get_my_profile", {}),
+    ("company", "get_company_profile", {"company_name": "anthropic"}),
+    ("company", "get_company_posts", {"company_name": "anthropic"}),
+    ("company", "search_companies", {"keywords": "fintech"}),
+    ("company", "get_company_employees", {"company_name": "anthropic"}),
+    ("job", "get_job_details", {"job_id": "4252026496"}),
+    ("job", "get_job_apply_url", {"job_id": "4252026496"}),
+    ("job", "search_jobs", {"keywords": "python"}),
+    ("job", "get_saved_jobs", {}),
+    ("job", "save_job", {"job_id": "4252026496"}),
+    ("job", "unsave_job", {"job_id": "4252026496"}),
+    ("job", "archive_job", {"job_id": "4252026496"}),
+    ("job", "dismiss_job", {"job_id": "4252026496"}),
+    ("job", "get_easy_apply_form", {"job_id": "4252026496"}),
+    ("job", "submit_easy_apply", {"job_id": "4252026496"}),
+    ("messaging", "get_inbox", {}),
+    ("messaging", "get_conversation", {"linkedin_username": "alice"}),
+    ("messaging", "search_conversations", {"keywords": "hello"}),
+    ("messaging", "archive_conversation", {"thread_id": "2-abc123"}),
+    (
+        "messaging",
+        "send_message",
+        {"linkedin_username": "alice", "message": "Hello", "confirm_send": False},
+    ),
+    (
+        "messaging",
+        "reply_to_conversation",
+        {"thread_id": "2-abc123", "message": "Hello", "confirm_send": False},
+    ),
+    ("feed", "get_feed", {}),
+    ("post", "search_posts", {"keywords": "python"}),
+]
+
+
+def _register(mcp: FastMCP, module_name: str) -> None:
+    import importlib
+
+    module = importlib.import_module(f"linkedin_mcp_server.tools.{module_name}")
+    getattr(module, f"register_{module_name}_tools")(mcp)
+
+
+@pytest.mark.parametrize(("module_name", "tool_name", "arguments"), _A_VALID_CALL)
 async def test_valid_input_reaches_the_patched_readiness_call(
     module_name, tool_name, arguments
 ):
@@ -501,6 +445,298 @@ async def test_valid_input_reaches_the_patched_readiness_call(
     assert ready.await_args.kwargs == {"tool_name": tool_name}
 
 
+_TOOLS_WITHOUT_A_READINESS_CALL = frozenset(
+    {"close_session", "get_session_status", "linkedin_health", "linkedin_ping"}
+)
+
+
+async def test_the_valid_calls_name_every_tool():
+    from linkedin_mcp_server.server import create_mcp_server
+
+    registered = {tool.name for tool in await create_mcp_server().list_tools()}
+
+    assert _TOOLS_WITHOUT_A_READINESS_CALL <= registered
+    assert registered - _TOOLS_WITHOUT_A_READINESS_CALL == {
+        tool_name for _, tool_name, _ in _A_VALID_CALL
+    }
+
+
+@pytest.mark.parametrize(("module_name", "tool_name", "arguments"), _A_VALID_CALL)
+async def test_a_session_that_dies_during_a_call_asks_for_a_login(
+    module_name, tool_name, arguments, caplog
+):
+    """Every tool starts a login, and does not claim the call may run again.
+
+    The readiness call is only where the failure is injected, being the one call
+    every tool makes; the real readiness call answers its own auth failures.
+    """
+    from fastmcp import Context
+    from fastmcp.exceptions import ToolError
+
+    from linkedin_mcp_server.core.exceptions import AuthenticationError
+    from linkedin_mcp_server.exceptions import AuthenticationStartedError
+
+    mcp = FastMCP("test", mask_error_details=True)
+    _register(mcp, module_name)
+    signed_out = AuthenticationError("LinkedIn signed this session out")
+
+    with (
+        patch(
+            f"linkedin_mcp_server.tools.{module_name}.get_ready_extractor",
+            AsyncMock(side_effect=signed_out),
+        ),
+        patch(
+            "linkedin_mcp_server.dependencies.handle_auth_error",
+            AsyncMock(side_effect=AuthenticationStartedError("A login window opened")),
+        ) as relogin,
+        caplog.at_level(logging.INFO, logger="linkedin_mcp_server.error_handler"),
+        pytest.raises(ToolError, match="A login window opened"),
+    ):
+        await mcp.call_tool(tool_name, arguments)
+
+    relogin.assert_awaited_once()
+    assert relogin.await_args is not None
+    (failure, ctx), options = relogin.await_args
+    assert failure is signed_out
+    assert isinstance(ctx, Context)
+    assert options.get("nothing_ran_yet", False) is False
+    assert f"Authentication started in {tool_name}:" in caplog.text
+
+
+@pytest.mark.parametrize(("module_name", "tool_name", "arguments"), _A_VALID_CALL)
+async def test_a_known_failure_reaches_a_masked_client_shaped(
+    module_name, tool_name, arguments, caplog
+):
+    from fastmcp.exceptions import ToolError
+
+    from linkedin_mcp_server.core.exceptions import RateLimitError
+
+    mcp = FastMCP("test", mask_error_details=True)
+    _register(mcp, module_name)
+
+    with (
+        patch(
+            f"linkedin_mcp_server.tools.{module_name}.get_ready_extractor",
+            AsyncMock(side_effect=RateLimitError("throttled", suggested_wait_time=60)),
+        ),
+        patch(
+            "linkedin_mcp_server.dependencies.handle_auth_error",
+            new_callable=AsyncMock,
+        ) as relogin,
+        caplog.at_level(logging.WARNING, logger="linkedin_mcp_server.error_handler"),
+        pytest.raises(ToolError, match="Rate limit detected. Wait 60 seconds"),
+    ):
+        await mcp.call_tool(tool_name, arguments)
+
+    relogin.assert_not_awaited()
+    assert f"Rate limit in {tool_name}:" in caplog.text
+
+
+@pytest.mark.parametrize(("module_name", "tool_name", "arguments"), _A_VALID_CALL)
+async def test_a_quiescent_owner_lets_every_tool_be_replayed_after_sign_in(
+    module_name, tool_name, arguments
+):
+    """The readiness refusal crosses the tool with its replay marker intact.
+
+    Readiness runs for real up to the owner's latch, so the refusal says that
+    nothing ran yet from where it was raised, and the marker has to carry that
+    through the tool's own failure handling to the client.
+    """
+    from fastmcp import Client
+
+    from linkedin_mcp_server.bootstrap import go_auth_quiescent
+    from linkedin_mcp_server.daemon.auth_repair import (
+        MARKER_KEY,
+        OwnerAuthSignalMiddleware,
+    )
+    from linkedin_mcp_server.server_role import ServerRole, set_process_role
+
+    set_process_role(ServerRole.OWNER)
+    go_auth_quiescent("broken-generation")
+    mcp = FastMCP("owner", mask_error_details=True)
+    _register(mcp, module_name)
+    mcp.add_middleware(OwnerAuthSignalMiddleware())
+
+    with patch(
+        "linkedin_mcp_server.dependencies.get_or_create_browser",
+        AsyncMock(side_effect=AssertionError("a quiescent owner opened a browser")),
+    ):
+        async with Client(mcp) as client:
+            result = await client.call_tool(tool_name, arguments, raise_on_error=False)
+
+    assert result.is_error
+    marker = (result.meta or {})[MARKER_KEY]
+    assert marker["replayable"] is True
+    assert marker["generation"] == "broken-generation"
+
+
+@pytest.mark.parametrize(("module_name", "tool_name", "arguments"), _A_VALID_CALL)
+async def test_no_tool_hands_a_proxy_credential_to_the_client(
+    module_name, tool_name, arguments, monkeypatch
+):
+    """An error that is already shaped is still checked for the credentials."""
+    from fastmcp.exceptions import ToolError
+
+    from linkedin_mcp_server.config.schema import AppConfig
+
+    config = AppConfig()
+    config.browser.proxy_server = "http://gate.example:7000"
+    config.browser.proxy_username = "acctzone9"
+    config.browser.proxy_password = "s3cr3t"
+    monkeypatch.setattr("linkedin_mcp_server.config.get_config", lambda: config)
+    mcp = FastMCP("test", mask_error_details=True)
+    _register(mcp, module_name)
+    shaped = ToolError("Proxy refused http://acctzone9:s3cr3t@gate.example:7000")
+
+    with (
+        patch(
+            f"linkedin_mcp_server.tools.{module_name}.get_ready_extractor",
+            AsyncMock(side_effect=shaped),
+        ),
+        pytest.raises(ToolError) as excinfo,
+    ):
+        await mcp.call_tool(tool_name, arguments)
+
+    assert "gate.example:7000" in str(excinfo.value)
+    assert "s3cr3t" not in str(excinfo.value)
+    assert "acctzone9" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "seam", "double"),
+    [
+        ("close_session", "close_browser", AsyncMock),
+        ("get_session_status", "session_status", MagicMock),
+    ],
+)
+async def test_no_session_tool_hands_a_proxy_credential_to_the_client(
+    tool_name, seam, double, monkeypatch
+):
+    from mcp.types import CallToolResult, TextContent
+
+    from linkedin_mcp_server.config.schema import AppConfig
+    from linkedin_mcp_server.server import create_mcp_server
+
+    config = AppConfig()
+    config.browser.proxy_server = "http://gate.example:7000"
+    config.browser.proxy_username = "acctzone9"
+    config.browser.proxy_password = "s3cr3t"
+    monkeypatch.setattr("linkedin_mcp_server.config.get_config", lambda: config)
+    shaped = ToolError("Proxy refused http://acctzone9:s3cr3t@gate.example:7000")
+    mcp = create_mcp_server()
+
+    with patch(f"linkedin_mcp_server.server.{seam}", double(side_effect=shaped)):
+        result = await mcp.call_tool(tool_name, {})
+
+    sent = result.to_mcp_result()
+    assert isinstance(sent, CallToolResult)
+    assert sent.is_error
+    assert sent.structured_content is None
+    text = "".join(
+        block.text for block in sent.content if isinstance(block, TextContent)
+    )
+    assert "gate.example:7000" in text
+    on_the_wire = sent.model_dump_json(by_alias=True)
+    assert "s3cr3t" not in on_the_wire
+    assert "acctzone9" not in on_the_wire
+
+
+async def test_a_search_filter_refusal_does_not_echo_a_proxy_credential(
+    monkeypatch,
+):
+    """The refusal quotes the filter back, and is answered before readiness."""
+    from fastmcp.exceptions import ToolError
+
+    from linkedin_mcp_server.config.schema import AppConfig
+
+    config = AppConfig()
+    config.browser.proxy_server = "http://gate.example:7000"
+    config.browser.proxy_password = "s3cr3t"
+    monkeypatch.setattr("linkedin_mcp_server.config.get_config", lambda: config)
+    mcp = FastMCP("test", mask_error_details=True)
+    _register(mcp, "person")
+
+    with pytest.raises(ToolError, match="numeric LinkedIn company URN id") as excinfo:
+        await mcp.call_tool(
+            "search_people", {"keywords": "engineer", "current_company": "s3cr3t"}
+        )
+
+    assert "s3cr3t" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("module_name", "tool_name", "method", "arguments"),
+    [
+        ("person", "get_person_profile", "read_person", {"linkedin_username": "a"}),
+        ("person", "get_my_profile", "get_my_profile", {}),
+        (
+            "person",
+            "connect_with_person",
+            "connect_with_person",
+            {"linkedin_username": "alice"},
+        ),
+        ("messaging", "get_inbox", "get_inbox", {}),
+        (
+            "messaging",
+            "get_conversation",
+            "get_conversation",
+            {"linkedin_username": "alice"},
+        ),
+        (
+            "messaging",
+            "search_conversations",
+            "search_conversations",
+            {"keywords": "hello"},
+        ),
+        ("feed", "get_feed", "extract_feed", {}),
+    ],
+)
+async def test_a_landing_off_linkedin_reaches_a_masked_client_by_name(
+    module_name, tool_name, method, arguments
+):
+    """The one useful fact, where the browser landed, survives the masking.
+
+    And the session stays: this is the network, so the recovery for an expired
+    session, which retires the profile and opens a login, must not run.
+    """
+    import importlib
+
+    from fastmcp.exceptions import ToolError
+
+    from linkedin_mcp_server.core.destination import raise_if_off_linkedin
+    from linkedin_mcp_server.core.exceptions import OffLinkedInLandingError
+
+    try:
+        raise_if_off_linkedin("https://portal.invalid/interstitial?token=s3cret")
+    except OffLinkedInLandingError as landed:
+        refusal = landed
+
+    module = importlib.import_module(f"linkedin_mcp_server.tools.{module_name}")
+    mcp = FastMCP("test", mask_error_details=True)
+    getattr(module, f"register_{module_name}_tools")(mcp)
+    extractor = _make_mock_extractor({})
+    setattr(extractor, method, AsyncMock(side_effect=refusal))
+
+    with (
+        patch(
+            f"linkedin_mcp_server.tools.{module_name}.get_ready_extractor",
+            AsyncMock(return_value=extractor),
+        ),
+        patch(
+            "linkedin_mcp_server.dependencies.handle_auth_error",
+            new_callable=AsyncMock,
+        ) as relogin,
+        pytest.raises(ToolError) as excinfo,
+    ):
+        await mcp.call_tool(tool_name, arguments)
+
+    message = str(excinfo.value)
+    assert "https://portal.invalid" in message
+    assert "instead of LinkedIn" in message
+    assert "s3cret" not in message
+    relogin.assert_not_awaited()
+
+
 class TestPersonTool:
     async def test_get_person_profile_success(self, mock_context, serve_extractor):
         expected = {
@@ -524,7 +760,7 @@ class TestPersonTool:
         assert "main_profile" in result["sections"]
         assert "pages_visited" not in result
         assert "sections_requested" not in result
-        assert mock_extractor.scrape_person.await_args.args[0] == "test-user"
+        assert mock_extractor.read_person.await_args.args[0] == "test-user"
 
     async def test_get_person_profile_with_sections(
         self, mock_context, serve_extractor
@@ -555,9 +791,9 @@ class TestPersonTool:
         assert "main_profile" in result["sections"]
         assert "experience" in result["sections"]
         assert "contact_info" in result["sections"]
-        # Verify scrape_person was called exactly once with a set[str]
-        mock_extractor.scrape_person.assert_awaited_once()
-        call_args = mock_extractor.scrape_person.call_args
+        # Verify read_person was called exactly once with a set[str]
+        mock_extractor.read_person.assert_awaited_once()
+        call_args = mock_extractor.read_person.call_args
         assert isinstance(call_args[0][1], set)
         assert "experience" in call_args[0][1]
         assert "contact_info" in call_args[0][1]
@@ -581,14 +817,14 @@ class TestPersonTool:
         tool_fn = await get_tool_fn(mcp, "get_person_profile")
         await tool_fn("test-user", mock_context)
 
-        call_kwargs = mock_extractor.scrape_person.call_args.kwargs
+        call_kwargs = mock_extractor.read_person.call_args.kwargs
         assert "callbacks" in call_kwargs
         assert isinstance(call_kwargs["callbacks"], MCPContextProgressCallback)
 
     async def test_get_person_profile_passes_max_scrolls(
         self, mock_context, serve_extractor
     ):
-        """Verify max_scrolls parameter is forwarded to scrape_person."""
+        """Verify max_scrolls parameter is forwarded to read_person."""
         expected = {
             "url": "https://www.linkedin.com/in/test-user/",
             "sections": {"main_profile": "John Doe"},
@@ -608,7 +844,7 @@ class TestPersonTool:
             max_scrolls=15,
         )
 
-        call_kwargs = mock_extractor.scrape_person.call_args.kwargs
+        call_kwargs = mock_extractor.read_person.call_args.kwargs
         assert call_kwargs["max_scrolls"] == 15
 
     async def test_get_person_profile_rejects_invalid_max_scrolls(self, mock_context):
@@ -657,7 +893,7 @@ class TestPersonTool:
         from linkedin_mcp_server.exceptions import SessionExpiredError
 
         mock_extractor = MagicMock()
-        mock_extractor.scrape_person = AsyncMock(side_effect=SessionExpiredError())
+        mock_extractor.read_person = AsyncMock(side_effect=SessionExpiredError())
 
         from linkedin_mcp_server.tools.person import register_person_tools
 
@@ -676,8 +912,13 @@ class TestPersonTool:
         from linkedin_mcp_server.core.exceptions import AuthenticationError
         from linkedin_mcp_server.exceptions import AuthenticationStartedError
 
+        # Live on purpose: a bare mock's ``is_closed()`` is truthy, which reads
+        # as a closed page and sends the call down the shutdown path instead of
+        # the auth failure this test is about.
         mock_browser = MagicMock()
-        mock_browser.page = MagicMock()
+        mock_browser.page.is_closed.return_value = False
+        mock_browser.page_crashed = False
+        mock_browser.context.browser.is_connected.return_value = True
         monkeypatch.setattr(
             "linkedin_mcp_server.dependencies.ensure_tool_ready_or_raise",
             AsyncMock(return_value=None),
@@ -717,7 +958,10 @@ class TestPersonTool:
 
     async def test_search_people(self, mock_context, serve_extractor):
         expected = {
-            "url": "https://www.linkedin.com/search/results/people/?keywords=AI+engineer&location=New+York",
+            "url": (
+                "https://www.linkedin.com/search/results/people/"
+                "?keywords=AI+engineer&geoUrn=%5B%22103644278%22%5D"
+            ),
             "sections": {"search_results": "Jane Doe\nAI Engineer at Acme\nNew York"},
         }
         mock_extractor = _make_mock_extractor(expected)
@@ -729,18 +973,18 @@ class TestPersonTool:
 
         serve_extractor(mock_extractor)
         tool_fn = await get_tool_fn(mcp, "search_people")
-        result = await tool_fn("AI engineer", mock_context, location="New York")
+        result = await tool_fn("AI engineer", mock_context, location="103644278")
         assert "search_results" in result["sections"]
         assert "pages_visited" not in result
         mock_extractor.search_people.assert_awaited_once_with(
             "AI engineer",
-            "New York",
+            "103644278",
             network=None,
             current_company=None,
-            geo_urn=None,
             connection_of=None,
+            geo_urn=None,
             max_pages=1,
-            tool_timeout=DEFAULT_TOOL_TIMEOUT_SECONDS,
+            tool_timeout=180.0,
         )
 
     async def test_search_people_with_network_and_company_filters(
@@ -777,10 +1021,47 @@ class TestPersonTool:
             None,
             network=["F"],
             current_company="1115",
-            geo_urn=None,
             connection_of=None,
+            geo_urn=None,
             max_pages=1,
-            tool_timeout=DEFAULT_TOOL_TIMEOUT_SECONDS,
+            tool_timeout=180.0,
+        )
+
+    async def test_search_people_with_connection_of_filter(
+        self, mock_context, serve_extractor
+    ):
+        expected = {
+            "url": (
+                "https://www.linkedin.com/search/results/people/"
+                "?keywords=&network=%5B%22F%22%5D"
+                "&connectionOf=%5B%22ACoAADdZSNYBiaacxEw6je-wVIKjGkKp-it0gD8%22%5D"
+            ),
+            "sections": {"search_results": "Jane Doe\n1st"},
+        }
+        mock_extractor = _make_mock_extractor(expected)
+
+        from linkedin_mcp_server.tools.person import register_person_tools
+
+        mcp = FastMCP("test")
+        register_person_tools(mcp)
+
+        serve_extractor(mock_extractor)
+        tool_fn = await get_tool_fn(mcp, "search_people")
+        await tool_fn(
+            "",
+            mock_context,
+            network=["F"],
+            connection_of="ACoAADdZSNYBiaacxEw6je-wVIKjGkKp-it0gD8",
+        )
+        mock_extractor.search_people.assert_awaited_once_with(
+            "",
+            None,
+            network=["F"],
+            current_company=None,
+            connection_of="ACoAADdZSNYBiaacxEw6je-wVIKjGkKp-it0gD8",
+            geo_urn=None,
+            max_pages=1,
+            tool_timeout=180.0,
         )
 
     @pytest.mark.parametrize(
@@ -794,10 +1075,6 @@ class TestPersonTool:
             ("", []),
             (["F"], ["F"]),
             (None, None),
-            ("[101728296]", ["101728296"]),
-            ("[101728296, 103644278]", ["101728296", "103644278"]),
-            ('["101728296", 103644278]', ["101728296", "103644278"]),
-            ([101728296], ["101728296"]),
         ],
     )
     def test_coerce_str_list_repairs_stringified_arrays(self, raw, expected):
@@ -809,54 +1086,6 @@ class TestPersonTool:
         from linkedin_mcp_server.tools.person import _coerce_str_list
 
         assert _coerce_str_list(raw) == expected
-
-    @pytest.mark.parametrize(
-        "raw",
-        [
-            "[[1]]",
-            '[{"id": 1}]',
-            "[true]",
-            "[1.5]",
-            "[null]",
-            [[1]],
-            [{"id": 1}],
-            [True],
-        ],
-    )
-    def test_coerce_str_list_leaves_non_scalar_junk_for_validation(self, raw):
-        """Only integers are repaired; anything else must still be rejected by
-        pydantic, so the coercion may not launder it into a string."""
-        from pydantic import TypeAdapter, ValidationError
-
-        from linkedin_mcp_server.tools.person import StrList
-
-        with pytest.raises(ValidationError):
-            TypeAdapter(StrList).validate_python(raw)
-
-    async def test_search_people_accepts_numeric_geo_urn_array(self, monkeypatch):
-        import linkedin_mcp_server.tools.person as person_module
-        from linkedin_mcp_server.tools.person import register_person_tools
-
-        mock_extractor = _make_mock_extractor(
-            {"url": "u", "sections": {"search_results": "Jane Doe"}}
-        )
-
-        async def _fake_get_ready_extractor(ctx, tool_name):
-            return mock_extractor
-
-        monkeypatch.setattr(
-            person_module, "get_ready_extractor", _fake_get_ready_extractor
-        )
-        mcp = FastMCP("test")
-        register_person_tools(mcp)
-
-        await mcp.call_tool(
-            "search_people", {"keywords": "engineer", "geo_urn": "[101728296]"}
-        )
-
-        assert mock_extractor.search_people.await_args.kwargs["geo_urn"] == [
-            "101728296"
-        ]
 
     async def test_search_people_accepts_stringified_network(self, monkeypatch):
         """Regression for #739.
@@ -895,71 +1124,11 @@ class TestPersonTool:
             None,
             network=["F"],
             current_company=None,
+            connection_of=None,
             geo_urn=None,
-            connection_of=None,
             max_pages=1,
-            tool_timeout=DEFAULT_TOOL_TIMEOUT_SECONDS,
+            tool_timeout=180.0,
         )
-
-    async def test_search_people_forwards_geo_urn_and_limits_pages(self, monkeypatch):
-        from fastmcp.exceptions import ValidationError
-        import linkedin_mcp_server.tools.person as person_module
-        from linkedin_mcp_server.tools.person import register_person_tools
-
-        mock_extractor = _make_mock_extractor(
-            {"url": "https://www.linkedin.com/search/results/people/", "sections": {}}
-        )
-
-        async def _fake_get_ready_extractor(ctx, tool_name):
-            return mock_extractor
-
-        monkeypatch.setattr(
-            person_module, "get_ready_extractor", _fake_get_ready_extractor
-        )
-        mcp = FastMCP("test")
-        register_person_tools(mcp)
-
-        with pytest.raises(ValidationError, match="max_pages"):
-            await mcp.call_tool(
-                "search_people", {"keywords": "engineer", "max_pages": 2}
-            )
-        mock_extractor.search_people.assert_not_awaited()
-
-        # A bare string, as a client that cannot send arrays would.
-        await mcp.call_tool(
-            "search_people",
-            {"keywords": "engineer", "geo_urn": "103644278", "max_pages": 1},
-        )
-
-        mock_extractor.search_people.assert_awaited_once_with(
-            "engineer",
-            None,
-            network=None,
-            current_company=None,
-            geo_urn=["103644278"],
-            connection_of=None,
-            max_pages=1,
-            tool_timeout=DEFAULT_TOOL_TIMEOUT_SECONDS,
-        )
-
-    async def test_search_people_refuses_a_bad_geo_urn_without_a_browser(
-        self, monkeypatch
-    ):
-        import linkedin_mcp_server.tools.person as person_module
-        from fastmcp.exceptions import ToolError
-
-        from linkedin_mcp_server.tools.person import register_person_tools
-
-        ready = AsyncMock()
-        monkeypatch.setattr(person_module, "get_ready_extractor", ready)
-        mcp = FastMCP("test")
-        register_person_tools(mcp)
-
-        with pytest.raises(ToolError, match="geo_urn values must be numeric"):
-            await mcp.call_tool(
-                "search_people", {"keywords": "engineer", "geo_urn": ["Boston"]}
-            )
-        ready.assert_not_awaited()
 
     async def test_search_people_validation_error_surfaced_as_tool_error(
         self, mock_context, serve_extractor
@@ -969,7 +1138,7 @@ class TestPersonTool:
         being collapsed to the generic "Error calling tool" mask."""
         from fastmcp.exceptions import ToolError
 
-        from linkedin_mcp_server.scraping.contracts import FilterValidationError
+        from linkedin_mcp_server.linkedin.contracts import FilterValidationError
         from linkedin_mcp_server.tools.person import register_person_tools
 
         mock_extractor = MagicMock()
@@ -988,66 +1157,6 @@ class TestPersonTool:
                 mock_context,
                 current_company="1115",
             )
-
-    async def test_search_people_redacts_a_proxy_secret_in_a_filter_refusal(
-        self, monkeypatch
-    ):
-        """A company filter that quotes the proxy password must not return it."""
-        from fastmcp.exceptions import ToolError
-
-        from linkedin_mcp_server.config.schema import BrowserConfig
-        from linkedin_mcp_server.tools.person import register_person_tools
-
-        secret = "proxy-secret-value"
-        monkeypatch.setattr(
-            "linkedin_mcp_server.core.proxy_errors._browser_config",
-            lambda: BrowserConfig(
-                proxy_username="proxy-user-value", proxy_password=secret
-            ),
-        )
-        ready = AsyncMock()
-        monkeypatch.setattr(
-            "linkedin_mcp_server.tools.person.get_ready_extractor", ready
-        )
-        mcp = FastMCP("test")
-        register_person_tools(mcp)
-
-        with pytest.raises(ToolError) as exc_info:
-            await mcp.call_tool(
-                "search_people",
-                {"keywords": "engineer", "current_company": secret},
-            )
-        assert secret not in str(exc_info.value)
-        ready.assert_not_awaited()
-
-    async def test_search_posts_redacts_a_shaped_proxy_error(self, monkeypatch):
-        """A ToolError raised before the search must not keep the proxy secret."""
-        from fastmcp.exceptions import ToolError
-
-        from linkedin_mcp_server.config.schema import BrowserConfig
-        from linkedin_mcp_server.tools.post import register_post_tools
-
-        secret = "proxy-secret-value"
-        username = "proxy-user-value"
-        monkeypatch.setattr(
-            "linkedin_mcp_server.core.proxy_errors._browser_config",
-            lambda: BrowserConfig(proxy_username=username, proxy_password=secret),
-        )
-        ready = AsyncMock(
-            side_effect=ToolError(
-                f"failed via http://{username}:{secret}@proxy.example:8080"
-            )
-        )
-        monkeypatch.setattr("linkedin_mcp_server.tools.post.get_ready_extractor", ready)
-        mcp = FastMCP("test")
-        register_post_tools(mcp)
-
-        with pytest.raises(ToolError) as exc_info:
-            await mcp.call_tool("search_posts", {"keywords": "hiring"})
-        message = str(exc_info.value)
-        assert secret not in message
-        assert username not in message
-        assert "***" in message
 
     async def test_connect_with_person(self, mock_context, serve_extractor):
         expected = {
@@ -1078,10 +1187,7 @@ class TestPersonTool:
             note="Let us connect.",
         )
 
-    @pytest.mark.parametrize("arguments", [{}, {"note": ""}])
-    async def test_connect_with_person_no_note(
-        self, mock_context, serve_extractor, arguments
-    ):
+    async def test_connect_with_person_no_note(self, mock_context, serve_extractor):
         expected = {
             "url": "https://www.linkedin.com/in/test-user/",
             "status": "connected",
@@ -1100,13 +1206,12 @@ class TestPersonTool:
         result = await tool_fn(
             "test-user",
             mock_context,
-            **arguments,
         )
 
         assert result["status"] == "connected"
         mock_extractor.connect_with_person.assert_awaited_once_with(
             "test-user",
-            note=arguments.get("note"),
+            note=None,
         )
 
     async def test_connect_with_person_custom_note_limit_reached(
@@ -1152,8 +1257,13 @@ class TestPersonTool:
         from linkedin_mcp_server.core.exceptions import AuthenticationError
         from linkedin_mcp_server.exceptions import AuthenticationStartedError
 
+        # Live on purpose: a bare mock's ``is_closed()`` is truthy, which reads
+        # as a closed page and sends the call down the shutdown path instead of
+        # the auth failure this test is about.
         mock_browser = MagicMock()
-        mock_browser.page = MagicMock()
+        mock_browser.page.is_closed.return_value = False
+        mock_browser.page_crashed = False
+        mock_browser.context.browser.is_connected.return_value = True
         monkeypatch.setattr(
             "linkedin_mcp_server.dependencies.ensure_tool_ready_or_raise",
             AsyncMock(return_value=None),
@@ -1194,13 +1304,13 @@ class TestPersonTool:
                 {"linkedin_username": "test"},
             )
 
-    @pytest.mark.parametrize("found_by", ["startup", "scrape"])
+    @pytest.mark.parametrize("found_by", ["startup", "read"])
     async def test_a_restricted_account_is_reported_not_relogged(
         self, monkeypatch, serve_extractor, found_by: str
     ):
         """The session stays in place and no login window opens.
 
-        Found either by the startup feed check or by a navigation mid-scrape;
+        Found either by the startup feed check or by a navigation mid-read;
         both reach the tool body, which routes only auth failures to re-login.
         """
         from fastmcp.exceptions import ToolError
@@ -1233,9 +1343,9 @@ class TestPersonTool:
             "linkedin_mcp_server.dependencies.invalidate_auth_and_trigger_relogin",
             relogin,
         )
-        if found_by == "scrape":
+        if found_by == "read":
             extractor = MagicMock()
-            extractor.scrape_person = AsyncMock(side_effect=AccountRestrictedError())
+            extractor.read_person = AsyncMock(side_effect=AccountRestrictedError())
             serve_extractor(extractor)
 
         from linkedin_mcp_server.tools.person import register_person_tools
@@ -1277,7 +1387,7 @@ class TestCompanyTools:
         assert "about" in result["sections"]
         assert "pages_visited" not in result
         assert (
-            mock_extractor.scrape_company.await_args.args[0]
+            mock_extractor.read_company.await_args.args[0]
             == "https://uk.linkedin.com/company/testcorp/"
         )
 
@@ -1285,21 +1395,21 @@ class TestCompanyTools:
         "tool_name", ["get_company_profile", "get_company_employees"]
     )
     @pytest.mark.parametrize("slug", ["linkedin.com", "lnkd.in"])
-    async def test_company_collision_slug_reaches_scraper(
+    async def test_company_collision_slug_reaches_reader(
         self, mock_context, serve_extractor, tool_name, slug
     ):
-        from linkedin_mcp_server.scraping.company import CompanyScraper
+        from linkedin_mcp_server.linkedin.company import CompanyReader
         from linkedin_mcp_server.tools.company import register_company_tools
 
         capture = MagicMock()
         capture.capture = AsyncMock(
             return_value=ExtractedSection(text="company text", references=[])
         )
-        scraper = CompanyScraper(MagicMock(), capture)
+        reader = CompanyReader(MagicMock(), capture)
         mcp = FastMCP("test")
         register_company_tools(mcp)
 
-        serve_extractor(scraper)
+        serve_extractor(reader)
         tool_fn = await get_tool_fn(mcp, tool_name)
         result = await tool_fn(f"/company/{slug}/", mock_context)
 
@@ -1377,7 +1487,7 @@ class TestCompanyTools:
         tool_fn = await get_tool_fn(mcp, "get_company_profile")
         await tool_fn("testcorp", mock_context)
 
-        call_kwargs = mock_extractor.scrape_company.call_args.kwargs
+        call_kwargs = mock_extractor.read_company.call_args.kwargs
         assert "callbacks" in call_kwargs
         assert isinstance(call_kwargs["callbacks"], MCPContextProgressCallback)
 
@@ -1435,6 +1545,39 @@ class TestCompanyTools:
         await tool_fn("testcorp", mock_context, max_scrolls=25)
 
         assert mock_extractor.extract_page.call_args.kwargs["max_scrolls"] == 25
+
+    async def test_get_company_profile_passes_max_scrolls(
+        self, mock_context, serve_extractor
+    ):
+        mock_extractor = _make_mock_extractor({})
+
+        from linkedin_mcp_server.tools.company import register_company_tools
+
+        mcp = FastMCP("test")
+        register_company_tools(mcp)
+
+        serve_extractor(mock_extractor)
+        tool_fn = await get_tool_fn(mcp, "get_company_profile")
+        await tool_fn("testcorp", mock_context, sections="posts", max_scrolls=25)
+
+        assert mock_extractor.read_company.call_args.kwargs["max_scrolls"] == 25
+
+    @pytest.mark.parametrize("max_scrolls", [0, 51])
+    async def test_get_company_profile_rejects_out_of_range_max_scrolls(
+        self, max_scrolls
+    ):
+        from fastmcp.exceptions import ValidationError
+
+        from linkedin_mcp_server.tools.company import register_company_tools
+
+        mcp = FastMCP("test")
+        register_company_tools(mcp)
+
+        with pytest.raises(ValidationError, match="max_scrolls"):
+            await mcp.call_tool(
+                "get_company_profile",
+                {"company_name": "testcorp", "max_scrolls": max_scrolls},
+            )
 
     async def test_get_company_posts_omits_rate_limited_sentinel(
         self, mock_context, serve_extractor
@@ -1509,55 +1652,6 @@ class TestCompanyTools:
         assert "references" not in result
 
 
-@pytest.mark.parametrize(
-    ("name", "section", "kwargs"),
-    [
-        ("get_feed", "feed", {}),
-        ("get_company_posts", "posts", {"company_name": "testcorp"}),
-    ],
-)
-@pytest.mark.parametrize("text", ["First\nSecond", "", RATE_LIMITED_SECTION_TEXT])
-async def test_post_cards_require_readable_sections(
-    name, section, kwargs, text, mock_context, serve_extractor
-):
-    from linkedin_mcp_server.tools.company import register_company_tools
-    from linkedin_mcp_server.tools.feed import register_feed_tools
-
-    mcp = FastMCP("test")
-    register_feed_tools(mcp)
-    register_company_tools(mcp)
-    extracted = ExtractedSection(
-        text=text,
-        references=[],
-        posts=[
-            {
-                "excerpt": "First",
-                "permalink": "/feed/update/urn:li:activity:123456789012/",
-                "identity_status": "verified",
-            },
-            {"excerpt": "Second", "permalink": None, "identity_status": "unresolved"},
-        ],
-    )
-    extractor = _make_mock_extractor({})
-    extractor.extract_feed.return_value = extracted
-    extractor.extract_page.return_value = extracted
-    serve_extractor(extractor)
-
-    tool = await get_tool_fn(mcp, name)
-    result = await tool(ctx=mock_context, **kwargs)
-    if text == "First\nSecond":
-        assert result["sections"] == {section: text}
-        assert [
-            (post["excerpt"], post["permalink"], post["identity_status"])
-            for post in result["posts"]
-        ] == [
-            ("First", "/feed/update/urn:li:activity:123456789012/", "verified"),
-            ("Second", None, "unresolved"),
-        ]
-    else:
-        assert "posts" not in result
-
-
 class TestJobTools:
     async def test_get_job_details(self, mock_context, serve_extractor):
         expected = {
@@ -1579,25 +1673,7 @@ class TestJobTools:
         )
         assert "job_posting" in result["sections"]
         assert "pages_visited" not in result
-        mock_extractor.scrape_job.assert_awaited_once_with("12345")
-
-    async def test_search_jobs(self, mock_context, serve_extractor):
-        expected = {
-            "url": "https://www.linkedin.com/jobs/search/?keywords=python",
-            "sections": {"search_results": "Job 1\nJob 2"},
-        }
-        mock_extractor = _make_mock_extractor(expected)
-
-        from linkedin_mcp_server.tools.job import register_job_tools
-
-        mcp = FastMCP("test")
-        register_job_tools(mcp)
-
-        serve_extractor(mock_extractor)
-        tool_fn = await get_tool_fn(mcp, "search_jobs")
-        result = await tool_fn("python", mock_context, location="Remote")
-        assert "search_results" in result["sections"]
-        assert "pages_visited" not in result
+        mock_extractor.read_job.assert_awaited_once_with("12345")
 
     async def test_get_job_apply_url(self, mock_context, serve_extractor):
         expected = {
@@ -1636,11 +1712,10 @@ class TestJobTools:
         assert result == expected
         mock_extractor.get_easy_apply_form.assert_awaited_once_with("12345")
 
-    async def test_submit_easy_apply(self, mock_context, serve_extractor):
+    async def test_search_jobs(self, mock_context, serve_extractor):
         expected = {
-            "url": "https://www.linkedin.com/jobs/view/12345/",
-            "apply": {"type": "easy_apply"},
-            "submitted": False,
+            "url": "https://www.linkedin.com/jobs/search/?keywords=python",
+            "sections": {"search_results": "Job 1\nJob 2"},
         }
         mock_extractor = _make_mock_extractor(expected)
 
@@ -1650,198 +1725,99 @@ class TestJobTools:
         register_job_tools(mcp)
 
         serve_extractor(mock_extractor)
-        tool_fn = await get_tool_fn(mcp, "submit_easy_apply")
-        result = await tool_fn("12345", mock_context)
-        assert result == expected
-        mock_extractor.submit_easy_apply.assert_awaited_once_with(
-            "12345", None, False, False
-        )
-
-    async def test_get_job_details_file_mode_writes_and_confirms(
-        self, mock_context, serve_extractor, tmp_path, monkeypatch
-    ):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        expected = {
-            "url": "https://www.linkedin.com/jobs/view/12345/",
-            "sections": {"job_posting": "Software Engineer"},
-        }
-        serve_extractor(_make_mock_extractor(expected))
-
-        from linkedin_mcp_server.tools.job import register_job_tools
-
-        mcp = FastMCP("test")
-        register_job_tools(mcp)
-        tool_fn = await get_tool_fn(mcp, "get_job_details")
-
-        result = await tool_fn(
-            "12345", mock_context, output_path="job.json", output_mode="file"
-        )
-
-        target = tmp_path.resolve() / ".linkedin-mcp" / "exports" / "job.json"
-        assert result == {
-            "saved_path": str(target),
-            "url": expected["url"],
-            "section_names": ["job_posting"],
-        }
-        assert target.is_file()
-
-    @pytest.mark.parametrize(
-        ("name", "args", "section"),
-        [
-            ("get_job_details", {"job_id": "12345"}, "job_posting"),
-            ("search_jobs", {"keywords": "python"}, "search_results"),
-            ("get_saved_jobs", {}, "saved_jobs"),
-        ],
-    )
-    @pytest.mark.parametrize("mode", ["file", "both"])
-    async def test_empty_exports_keep_the_empty_scrape_diagnostic(
-        self,
-        mock_context,
-        serve_extractor,
-        tmp_path,
-        monkeypatch,
-        name,
-        args,
-        section,
-        mode,
-    ):
-        import json
-        from pathlib import Path
-
-        from linkedin_mcp_server.tools.job import register_job_tools
-
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.setattr(
-            "linkedin_mcp_server.scrape_guards.build_issue_diagnostics",
-            lambda *a, **k: {},
-        )
-        serve_extractor(_make_mock_extractor({"url": "u", "sections": {section: ""}}))
-        mcp = FastMCP("test")
-        register_job_tools(mcp)
-        tool_fn = await get_tool_fn(mcp, name)
-
-        result = await tool_fn(
-            **args, ctx=mock_context, output_path="empty.json", output_mode=mode
-        )
-
-        saved = json.loads(Path(result["saved_path"]).read_text())
-        for payload in (result, saved):
-            assert payload["empty_scrape"] is True
-            assert name in payload["warnings"][0]
-            assert (
-                payload["section_errors"][section]["error_type"] == "EmptyScrapeSection"
-            )
-
-    async def test_search_jobs_both_mode_returns_result_and_path(
-        self, mock_context, serve_extractor, tmp_path, monkeypatch
-    ):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        expected = {
-            "url": "https://www.linkedin.com/jobs/search/?keywords=python",
-            "sections": {"search_results": "Job 1"},
-            "job_ids": ["1"],
-        }
-        serve_extractor(_make_mock_extractor(expected))
-
-        from linkedin_mcp_server.tools.job import register_job_tools
-
-        mcp = FastMCP("test")
-        register_job_tools(mcp)
         tool_fn = await get_tool_fn(mcp, "search_jobs")
+        result = await tool_fn("python", mock_context, location="Remote")
+        assert "search_results" in result["sections"]
+        assert "pages_visited" not in result
 
-        result = await tool_fn(
-            "python", mock_context, output_path="s.md", output_mode="both"
+    async def test_search_jobs_passes_on_the_offset_to_resume_from(
+        self, mock_context, serve_extractor
+    ):
+        mock_extractor = _make_mock_extractor(
+            {
+                "url": "https://www.linkedin.com/jobs/search/?keywords=python",
+                "sections": {"search_results": "Job 1"},
+            }
         )
 
-        target = tmp_path.resolve() / ".linkedin-mcp" / "exports" / "s.md"
-        assert result == {**expected, "saved_path": str(target)}
-        assert "JOB_IDS: 1" in target.read_text()
-
-    async def test_get_saved_jobs_file_mode_writes_and_confirms(
-        self, mock_context, serve_extractor, tmp_path, monkeypatch
-    ):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        expected = {
-            "url": "https://www.linkedin.com/jobs-tracker/?stage=saved",
-            "sections": {"saved_jobs": "Saved"},
-            "job_ids": ["111"],
-        }
-        serve_extractor(_make_mock_extractor(expected))
-
         from linkedin_mcp_server.tools.job import register_job_tools
 
         mcp = FastMCP("test")
         register_job_tools(mcp)
-        tool_fn = await get_tool_fn(mcp, "get_saved_jobs")
 
-        result = await tool_fn(
-            mock_context, output_path="saved.json", output_mode="file"
+        serve_extractor(mock_extractor)
+        tool_fn = await get_tool_fn(mcp, "search_jobs")
+        await tool_fn("python", mock_context, start=37)
+
+        assert mock_extractor.search_jobs.await_args.kwargs["start"] == 37
+
+    async def test_search_jobs_passes_on_the_normalized_ids_to_dismiss(
+        self, mock_context, serve_extractor
+    ):
+        mock_extractor = _make_mock_extractor(
+            {"url": "https://www.linkedin.com/jobs/search/?keywords=python"}
         )
 
-        assert result["job_ids"] == ["111"]
-        assert result["section_names"] == ["saved_jobs"]
-        assert (tmp_path / ".linkedin-mcp" / "exports" / "saved.json").is_file()
-
-    @pytest.mark.parametrize(
-        ("tool", "args"),
-        [
-            ("get_job_details", {"job_id": "12345"}),
-            ("search_jobs", {"keywords": "python"}),
-            ("get_saved_jobs", {}),
-        ],
-    )
-    @pytest.mark.parametrize(
-        "kwargs",
-        [
-            {"output_path": "../x.json", "output_mode": "file"},
-            {"output_mode": "file"},
-            {"output_path": "d/", "output_mode": "both"},
-        ],
-    )
-    async def test_a_bad_export_path_is_refused_before_the_browser(
-        self, mock_context, serve_extractor, tmp_path, monkeypatch, tool, args, kwargs
-    ):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        mock_extractor = _make_mock_extractor({"url": "u", "sections": {}})
-        ready = serve_extractor(mock_extractor)
-
-        from fastmcp.exceptions import ToolError
-
         from linkedin_mcp_server.tools.job import register_job_tools
 
         mcp = FastMCP("test")
         register_job_tools(mcp)
-        tool_fn = await get_tool_fn(mcp, tool)
 
-        with pytest.raises(ToolError, match="output_path"):
-            await tool_fn(**args, ctx=mock_context, **kwargs)
+        serve_extractor(mock_extractor)
+        tool_fn = await get_tool_fn(mcp, "search_jobs")
+        await tool_fn(
+            "python",
+            mock_context,
+            dismiss_ids=["/jobs/view/111/", "222", "111"],
+        )
 
-        ready.assert_not_awaited()
-        assert not (tmp_path / ".linkedin-mcp").exists()
+        kwargs = mock_extractor.search_jobs.await_args.kwargs
+        assert kwargs["dismiss_ids"] == ["111", "222"]
 
-    async def test_an_existing_export_is_kept_and_reported(
-        self, mock_context, serve_extractor, tmp_path, monkeypatch
-    ):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        exports = tmp_path / ".linkedin-mcp" / "exports"
-        exports.mkdir(parents=True)
-        (exports / "job.json").write_text("precious")
-        serve_extractor(_make_mock_extractor({"url": "u", "sections": {}}))
-
-        from fastmcp.exceptions import ToolError
-
+    async def test_search_jobs_is_not_read_only(self):
+        """dismiss_ids writes to the account, so a replay is not free."""
         from linkedin_mcp_server.tools.job import register_job_tools
 
         mcp = FastMCP("test")
         register_job_tools(mcp)
-        tool_fn = await get_tool_fn(mcp, "get_job_details")
 
-        with pytest.raises(ToolError, match="never overwritten"):
-            await tool_fn(
-                "12345", mock_context, output_path="job.json", output_mode="file"
-            )
+        tool = await mcp.get_tool("search_jobs")
+        assert tool is not None and tool.annotations is not None
+        assert tool.annotations.read_only_hint is False
+        assert tool.annotations.destructive_hint is True
 
-        assert (exports / "job.json").read_text() == "precious"
+    @pytest.mark.parametrize(
+        ("tool_name", "arguments", "could_change"),
+        [
+            ("search_jobs", {"keywords": "python"}, False),
+            ("search_jobs", {"keywords": "python", "dismiss_ids": None}, False),
+            ("search_jobs", {"keywords": "python", "dismiss_ids": []}, False),
+            ("search_jobs", {"keywords": "python", "dismiss_ids": ["111"]}, True),
+            ("search_jobs", {"keywords": "python", "dismiss_ids": "111"}, True),
+            # A writing tool that declares no such argument stays unsafe.
+            ("dismiss_job", {"job_id": "111"}, True),
+        ],
+    )
+    async def test_only_a_search_that_dismisses_is_kept_from_a_replay(
+        self, tool_name: str, arguments: dict[str, Any], could_change: bool
+    ):
+        """After a sign-in, a plain search runs again and one dismissing does not."""
+        import mcp.types as mt
+        from fastmcp.server.middleware import MiddlewareContext
+
+        from linkedin_mcp_server.daemon.auth_repair import (
+            a_repeat_could_change_something,
+        )
+        from linkedin_mcp_server.tools.job import register_job_tools
+
+        mcp = FastMCP("test")
+        register_job_tools(mcp)
+        context = MiddlewareContext(
+            message=mt.CallToolRequestParams(name=tool_name, arguments=arguments),
+            fastmcp_context=MagicMock(fastmcp=mcp),
+        )
+
+        assert await a_repeat_could_change_something(context) is could_change
 
     async def test_search_jobs_is_bounded_by_the_registered_timeout(
         self, mock_context, serve_extractor
@@ -1915,62 +1891,6 @@ class TestJobTools:
 
         passed = mock_extractor.search_jobs.await_args.kwargs["tool_timeout"]
         assert passed < 59.9
-
-    async def test_search_jobs_passes_on_the_offset_to_resume_from(
-        self, mock_context, serve_extractor
-    ):
-        mock_extractor = _make_mock_extractor(
-            {
-                "url": "https://www.linkedin.com/jobs/search/?keywords=python",
-                "sections": {"search_results": "Job 1"},
-            }
-        )
-
-        from linkedin_mcp_server.tools.job import register_job_tools
-
-        mcp = FastMCP("test")
-        register_job_tools(mcp)
-
-        serve_extractor(mock_extractor)
-        tool_fn = await get_tool_fn(mcp, "search_jobs")
-        await tool_fn("python", mock_context, start=37)
-
-        assert mock_extractor.search_jobs.await_args.kwargs["start"] == 37
-
-    async def test_search_jobs_passes_on_the_normalized_ids_to_dismiss(
-        self, mock_context, serve_extractor
-    ):
-        mock_extractor = _make_mock_extractor(
-            {"url": "https://www.linkedin.com/jobs/search/?keywords=python"}
-        )
-
-        from linkedin_mcp_server.tools.job import register_job_tools
-
-        mcp = FastMCP("test")
-        register_job_tools(mcp)
-
-        serve_extractor(mock_extractor)
-        tool_fn = await get_tool_fn(mcp, "search_jobs")
-        await tool_fn(
-            "python",
-            mock_context,
-            dismiss_ids=["/jobs/view/111/", "222", "111"],
-        )
-
-        kwargs = mock_extractor.search_jobs.await_args.kwargs
-        assert kwargs["dismiss_ids"] == ["111", "222"]
-
-    async def test_search_jobs_is_not_read_only(self):
-        """dismiss_ids writes to the account, so a replay is not free."""
-        from linkedin_mcp_server.tools.job import register_job_tools
-
-        mcp = FastMCP("test")
-        register_job_tools(mcp)
-
-        tool = await mcp.get_tool("search_jobs")
-        assert tool is not None and tool.annotations is not None
-        assert tool.annotations.read_only_hint is False
-        assert tool.annotations.destructive_hint is True
 
     async def test_get_saved_jobs(self, mock_context, serve_extractor):
         expected = {
@@ -2192,45 +2112,6 @@ class TestMessagingTools:
         assert result["sections"]["inbox"] == "Conversation 1\nConversation 2"
         mock_extractor.get_inbox.assert_awaited_once_with(limit=20)
 
-    @pytest.mark.parametrize(
-        "filter_value", ["unread", "jobs", "connections", "inmail", "starred"]
-    )
-    async def test_get_inbox_forwards_the_filter(
-        self, filter_value, mock_context, serve_extractor
-    ):
-        mock_extractor = _make_mock_extractor(
-            {"url": "https://www.linkedin.com/messaging/", "sections": {"inbox": "x"}}
-        )
-
-        from linkedin_mcp_server.tools.messaging import register_messaging_tools
-
-        mcp = FastMCP("test")
-        register_messaging_tools(mcp)
-
-        serve_extractor(mock_extractor)
-        tool_fn = await get_tool_fn(mcp, "get_inbox")
-        await tool_fn(mock_context, inbox_filter=filter_value)
-
-        mock_extractor.get_inbox.assert_awaited_once_with(
-            limit=20, inbox_filter=filter_value
-        )
-
-    async def test_get_inbox_rejects_an_unknown_filter_before_the_browser(
-        self, mock_context, serve_extractor
-    ):
-        mock_extractor = _make_mock_extractor({"url": "u", "sections": {}})
-
-        from linkedin_mcp_server.tools.messaging import register_messaging_tools
-
-        mcp = FastMCP("test")
-        register_messaging_tools(mcp)
-
-        serve_extractor(mock_extractor)
-        with pytest.raises(Exception, match="inbox_filter"):
-            await mcp.call_tool("get_inbox", {"inbox_filter": "archived"})
-
-        mock_extractor.get_inbox.assert_not_awaited()
-
     async def test_get_conversation_success(self, mock_context, serve_extractor):
         expected = {
             "url": "https://www.linkedin.com/messaging/thread/abc123/",
@@ -2366,6 +2247,21 @@ class TestMessagingTools:
         assert result == expected
         mock_extractor.archive_conversation.assert_awaited_once_with("2-abc")
 
+    async def test_archive_conversation_refuses_a_path_before_the_browser(self):
+        from fastmcp.exceptions import ToolError
+
+        from linkedin_mcp_server.tools.messaging import register_messaging_tools
+
+        mcp = FastMCP("test")
+        register_messaging_tools(mcp)
+        ready = AsyncMock(side_effect=AssertionError("get_ready_extractor was called"))
+
+        with patch("linkedin_mcp_server.tools.messaging.get_ready_extractor", ready):
+            with pytest.raises(ToolError, match="thread_id is not a LinkedIn id"):
+                await mcp.call_tool("archive_conversation", {"thread_id": "../feed"})
+
+        ready.assert_not_awaited()
+
     @pytest.mark.parametrize(
         ("tool", "section"),
         [("get_inbox", "inbox"), ("search_conversations", "search_results")],
@@ -2421,19 +2317,19 @@ class TestMessagingTools:
             lambda message, diagnostics: f"{message}\n[issue diagnostics]",
         )
 
-    async def test_a_scraper_error_from_get_conversation_keeps_diagnostics(
+    async def test_an_operation_error_from_get_conversation_keeps_diagnostics(
         self, monkeypatch
     ):
-        """Mapper control: the base scraper error takes the diagnostics path."""
+        """Mapper control: the base operation error takes the diagnostics path."""
         from fastmcp.exceptions import ToolError
 
-        from linkedin_mcp_server.core.exceptions import LinkedInScraperException
+        from linkedin_mcp_server.core.exceptions import LinkedInOperationError
         from linkedin_mcp_server.tools.messaging import register_messaging_tools
 
         self._diagnostics_marker(monkeypatch)
         mock_extractor = _make_mock_extractor({})
         mock_extractor.get_conversation = AsyncMock(
-            side_effect=LinkedInScraperException("Could not verify index 0.")
+            side_effect=LinkedInOperationError("Could not verify index 0.")
         )
         mcp = FastMCP("test")
         register_messaging_tools(mcp)
@@ -2463,22 +2359,22 @@ class TestMessagingTools:
         """
         from fastmcp.exceptions import ToolError
 
-        from linkedin_mcp_server.scraping.content import PageContentReader
-        from linkedin_mcp_server.scraping.conversations import (
+        from linkedin_mcp_server.linkedin.content import PageContentReader
+        from linkedin_mcp_server.linkedin.conversations import (
             ConversationReader,
             _StoppedRow,
             _ThreadRefScan,
         )
-        from linkedin_mcp_server.scraping.navigation import PageNavigator
-        from linkedin_mcp_server.scraping.profile_page import ProfilePageReader
-        from linkedin_mcp_server.scraping.session import ScrapingSession
+        from linkedin_mcp_server.linkedin.navigation import PageNavigator
+        from linkedin_mcp_server.linkedin.profile_page import ProfilePageReader
+        from linkedin_mcp_server.linkedin.session import PageSession
         from linkedin_mcp_server.tools.messaging import register_messaging_tools
 
         async def no_message_target() -> Any:
             raise AssertionError("the conversation owner reads no message target")
 
         self._diagnostics_marker(monkeypatch)
-        session = ScrapingSession(mock_page)
+        session = PageSession(mock_page)
         extractor = ConversationReader(
             session,
             PageNavigator(session),
@@ -2498,8 +2394,8 @@ class TestMessagingTools:
                 "linkedin_mcp_server.tools.messaging.get_ready_extractor",
                 AsyncMock(return_value=extractor),
             ),
-            patch.object(ScrapingSession, "check_rate_limit", new_callable=AsyncMock),
-            patch.object(ScrapingSession, "dismiss_modal", new_callable=AsyncMock),
+            patch.object(PageSession, "check_rate_limit", new_callable=AsyncMock),
+            patch.object(PageSession, "dismiss_modal", new_callable=AsyncMock),
             patch.object(PageNavigator, "_navigate_to_page", navigate),
             patch.object(
                 ProfilePageReader,
@@ -2577,7 +2473,7 @@ class TestMessagingTools:
             "connection request is accepted."
         ) in description
 
-    async def test_send_message_schema_explains_line_breaks_and_controls(self):
+    async def test_send_message_schema_explains_lines_and_controls(self):
         from linkedin_mcp_server.tools.messaging import register_messaging_tools
 
         mcp = FastMCP("test")
@@ -2587,44 +2483,12 @@ class TestMessagingTools:
         assert tool is not None
         message_schema = tool.parameters["properties"]["message"]
         assert " ".join(message_schema["description"].split()) == (
-            "Message text to send. Line breaks (LF or CRLF) are kept, so a "
-            "multi-paragraph message is sent whole; blank lines before the first "
-            "line or after the last, and spaces at the end of a line, are "
-            "dropped. Every other C0 control character, including tab and a CR "
-            "outside CRLF, and DEL are rejected."
+            "Message text. LF, CRLF and CR all end a line; an empty line "
+            "separates paragraphs and is kept. Whitespace-only lines count as "
+            "empty, and leading and trailing whitespace of the whole message is "
+            "removed, as LinkedIn does when sending. Tab, other control "
+            "characters, DEL, U+0085, U+2028 and U+2029 are refused."
         )
-        assert tool.description is not None
-        description = " ".join(tool.description.split())
-        assert (
-            "Each line break is entered with the composer's line-break command, "
-            "the one Shift+Enter runs, and never as a key press, so it cannot "
-            "trigger an Enter-to-send and the whole message is sent as one "
-            "message."
-        ) in description
-
-    @pytest.mark.parametrize(
-        "thread_id", [None, "2-cmVjcnVpdGVyLXRocmVhZA=="], ids=["profile", "thread"]
-    )
-    async def test_send_message_passes_a_multiline_message_through(
-        self, mock_context, serve_extractor, thread_id
-    ):
-        message = "Hi Ada,\r\n\r\nThanks!\nBob"
-        mock_extractor = _make_mock_extractor({"status": "sent", "sent": True})
-
-        from linkedin_mcp_server.tools.messaging import register_messaging_tools
-
-        mcp = FastMCP("test")
-        register_messaging_tools(mcp)
-
-        serve_extractor(mock_extractor)
-        tool_fn = await get_tool_fn(mcp, "send_message")
-        result = await tool_fn(
-            "testuser", message, True, mock_context, thread_id=thread_id
-        )
-
-        assert result["status"] == "sent"
-        mock_extractor.send_message.assert_awaited_once()
-        assert mock_extractor.send_message.await_args.args[1] == message
 
     @pytest.mark.parametrize("message", ["", "   \t\n"], ids=["empty", "whitespace"])
     async def test_send_message_refuses_blank_before_a_session(
@@ -2656,16 +2520,18 @@ class TestMessagingTools:
         assert result["retry_safe"] is True
         assert result["url"] == "https://www.linkedin.com/in/testuser/"
 
+    _REFUSED_CODEPOINTS = (
+        *(codepoint for codepoint in range(32) if codepoint not in (10, 13)),
+        127,
+        0x85,
+        0x2028,
+        0x2029,
+    )
+
     @pytest.mark.parametrize(
         "message",
-        [
-            f"First{chr(codepoint)}Second"
-            for codepoint in (*range(32), 127)
-            if codepoint != 10
-        ],
-        ids=[
-            f"U+{codepoint:04X}" for codepoint in (*range(32), 127) if codepoint != 10
-        ],
+        [f"First{chr(codepoint)}Second" for codepoint in _REFUSED_CODEPOINTS],
+        ids=[f"U+{codepoint:04X}" for codepoint in _REFUSED_CODEPOINTS],
     )
     async def test_send_message_refuses_controls_before_a_session(
         self, mock_context, message
@@ -2684,8 +2550,32 @@ class TestMessagingTools:
 
         ready.assert_not_awaited()
         assert result["status"] == "invalid_message"
-        assert result["message"] == INVALID_MESSAGE_CONTROL_REASON
+        assert result["message"] == (
+            "Message must not contain control characters other than line breaks."
+        )
         assert result["retry_safe"] is True
+
+    async def test_send_message_forwards_line_breaks_unchanged(
+        self, mock_context, serve_extractor
+    ):
+        """The tool refuses but never rewrites; the sender normalizes."""
+        mock_extractor = _make_mock_extractor(
+            {"status": "sent", "sent": True, "retry_safe": False}
+        )
+
+        from linkedin_mcp_server.tools.messaging import register_messaging_tools
+
+        mcp = FastMCP("test")
+        register_messaging_tools(mcp)
+
+        serve_extractor(mock_extractor)
+        tool_fn = await get_tool_fn(mcp, "send_message")
+        result = await tool_fn("testuser", "First\r\nSecond", True, mock_context)
+
+        assert result["status"] == "sent"
+        mock_extractor.send_message.assert_awaited_once_with(
+            "testuser", "First\r\nSecond", confirm_send=True, profile_urn=None
+        )
 
     @pytest.mark.parametrize(
         "username",
@@ -2742,11 +2632,11 @@ class TestMessagingTools:
     ):
         """The last await can discard an answer that says a message went out.
 
-        `ctx.report_progress` is the final await inside FastMCP's
-        `anyio.fail_after()`, so a deadline landing there raises
-        `CancelledError` past `except Exception` and throws away the result
-        the send already produced. Nothing can hand it back afterwards, and
-        the log line is then the only record.
+        `ctx.report_progress` is the final await of the tool. The tool's own
+        deadline no longer reaches it (#889), but a cancellation from outside
+        still raises `CancelledError` past `except Exception` and throws away
+        the result the send already produced. Nothing can hand it back
+        afterwards, and the log line is then the only record.
 
         Silent where the result says a retry is safe: nothing was submitted,
         so there is no duplicate delivery to warn about. That is `retry_safe`
@@ -2860,99 +2750,17 @@ class TestMessagingTools:
                 mock_context,
             )
 
-    _THREAD_ID = "2-cmVjcnVpdGVyLXRocmVhZA=="
-
-    @pytest.mark.parametrize(
-        "username",
-        ["me", "", "https://www.linkedin.com/company/microsoft/"],
-        ids=["self-alias", "empty", "not-a-person"],
-    )
-    async def test_send_message_replies_in_thread_ignoring_the_username(
-        self, mock_context, serve_extractor, username
-    ):
-        """A thread reply is addressed by thread_id alone.
-
-        Every username here is refused on the profile path, so reaching the
-        extractor unchanged proves it is neither validated nor normalized, and
-        the absent profile_urn keyword proves the profile path never ran.
-        """
-        expected = {
-            "url": f"https://www.linkedin.com/messaging/thread/{self._THREAD_ID}/",
-            "status": "sent",
-            "sent": True,
-            "retry_safe": False,
-        }
-        mock_extractor = _make_mock_extractor(expected)
-
-        from linkedin_mcp_server.tools.messaging import register_messaging_tools
-
-        mcp = FastMCP("test")
-        register_messaging_tools(mcp)
-
-        serve_extractor(mock_extractor)
-        tool_fn = await get_tool_fn(mcp, "send_message")
-        result = await tool_fn(
-            username,
-            "Hello!",
-            True,
-            mock_context,
-            thread_id=f"/messaging/thread/{self._THREAD_ID}/",
-        )
-
-        assert result == expected
-        mock_extractor.send_message.assert_awaited_once_with(
-            username, "Hello!", confirm_send=True, thread_id=self._THREAD_ID
-        )
-
-    @pytest.mark.parametrize(
-        "message", ["", "\n\n", "a\tb", "a\rb"], ids=["blank", "lf-only", "tab", "cr"]
-    )
-    async def test_thread_reply_refuses_an_invalid_message_before_a_session(
-        self, mock_context, message
-    ):
-        from linkedin_mcp_server.tools.messaging import register_messaging_tools
-
-        mcp = FastMCP("test")
-        register_messaging_tools(mcp)
-
-        tool_fn = await get_tool_fn(mcp, "send_message")
-        with patch(
-            "linkedin_mcp_server.tools.messaging.get_ready_extractor",
-            new_callable=AsyncMock,
-        ) as ready:
-            result = await tool_fn(
-                "me", message, True, mock_context, thread_id=self._THREAD_ID
-            )
-
-        ready.assert_not_awaited()
-        assert result["status"] == "invalid_message"
-        assert result["retry_safe"] is True
-        assert result["url"] == (
-            f"https://www.linkedin.com/messaging/thread/{self._THREAD_ID}/"
-        )
-
-    async def test_send_message_schema_documents_thread_replies(self):
+    async def test_send_message_description_points_replies_elsewhere(self):
         from linkedin_mcp_server.tools.messaging import register_messaging_tools
 
         mcp = FastMCP("test")
         register_messaging_tools(mcp)
 
         tool = await mcp.get_tool("send_message")
-        assert tool is not None
-        properties = tool.parameters["properties"]
-        # thread_id is optional: a profile send keeps its three required fields.
-        assert tool.parameters["required"] == [
-            "linkedin_username",
-            "message",
-            "confirm_send",
-        ]
-        thread = " ".join(properties["thread_id"]["description"].split())
-        username = " ".join(properties["linkedin_username"]["description"].split())
-        assert "linkedin_username is ignored and profile_urn must be omitted" in thread
-        assert "Ignored when thread_id is given." in username
-        assert tool.annotations is not None
-        assert tool.annotations.destructive_hint is True
-        assert tool.annotations.read_only_hint is not True
+        assert tool is not None and tool.description is not None
+        description = " ".join(tool.description.split())
+        assert "use reply_to_conversation with the thread's id instead" in description
+        assert "Until a thread-targeted send path is available" not in description
 
     async def test_reply_to_conversation_forwards_the_thread(
         self, mock_context, serve_extractor
@@ -2980,6 +2788,41 @@ class TestMessagingTools:
         mock_extractor.reply_to_conversation.assert_awaited_once_with(
             "2-abc", "Hello!", confirm_send=True
         )
+
+    async def test_reply_to_conversation_outlives_a_stalled_notification(
+        self, mock_context, serve_extractor
+    ):
+        """A deadline in the last await would discard a confirmed reply."""
+        expected = {
+            "url": "https://www.linkedin.com/messaging/thread/2-abc/",
+            "status": "sent",
+            "sent": True,
+            "retry_safe": False,
+            "thread_id": "2-abc",
+            "participant": "Ada Lovelace",
+        }
+        calls = 0
+
+        async def stall_on_completion(**_: Any) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                await anyio.sleep_forever()
+
+        mock_context.report_progress = stall_on_completion
+
+        from linkedin_mcp_server.tools.messaging import register_messaging_tools
+
+        mcp = FastMCP("test")
+        register_messaging_tools(mcp)
+
+        serve_extractor(_make_mock_extractor(expected))
+        tool_fn = await get_tool_fn(mcp, "reply_to_conversation")
+        with anyio.fail_after(1):
+            result = await tool_fn("2-abc", "Hello!", True, mock_context)
+
+        assert calls == 2
+        assert result == expected
 
     async def test_reply_to_conversation_is_a_write(self):
         from linkedin_mcp_server.tools.messaging import register_messaging_tools
@@ -3014,35 +2857,27 @@ class TestMessagingTools:
         assert result["retry_safe"] is True
         assert result["url"] == "https://www.linkedin.com/messaging/thread/2-abc/"
 
-    async def test_cancelled_thread_reply_completion_warns(self, mock_context, caplog):
+    async def test_reply_to_conversation_maps_a_bad_thread_id(self, mock_context):
+        from fastmcp.exceptions import ToolError
+
+        from linkedin_mcp_server.core.exceptions import InvalidReferenceError
         from linkedin_mcp_server.tools.messaging import register_messaging_tools
 
-        mock_extractor = _make_mock_extractor({})
-        mock_extractor.send_message = AsyncMock(
-            return_value={"status": "sent", "sent": True, "retry_safe": False}
-        )
-        mock_context.report_progress = AsyncMock(
-            side_effect=[None, asyncio.CancelledError()]
-        )
         mcp = FastMCP("test")
         register_messaging_tools(mcp)
-        tool_fn = await get_tool_fn(mcp, "send_message")
 
+        tool_fn = await get_tool_fn(mcp, "reply_to_conversation")
         with (
             patch(
                 "linkedin_mcp_server.tools.messaging.get_ready_extractor",
                 new_callable=AsyncMock,
-                return_value=mock_extractor,
-            ),
-            caplog.at_level(
-                logging.WARNING, logger="linkedin_mcp_server.tools.messaging"
-            ),
-            pytest.raises(asyncio.CancelledError),
+            ) as ready,
+            pytest.raises(ToolError) as excinfo,
         ):
-            await tool_fn("me", "Hello!", True, mock_context, thread_id="2-abc")
+            await tool_fn("../../feed", "", True, mock_context)
 
-        warnings = [r.message for r in caplog.records if r.levelno >= logging.WARNING]
-        assert SEND_INTERRUPTED_WARNING in warnings
+        ready.assert_not_awaited()
+        assert isinstance(excinfo.value.__cause__, InvalidReferenceError)
 
 
 class TestGetMyProfileTool:
@@ -3230,11 +3065,7 @@ class TestGetCompanyEmployeesTool:
     async def test_get_company_employees_passes_max_scrolls(
         self, mock_context, serve_extractor
     ):
-        expected = {
-            "url": "https://www.linkedin.com/company/anthropic/people/",
-            "sections": {"employees": "Jane Doe"},
-        }
-        mock_extractor = _make_mock_extractor(expected)
+        mock_extractor = _make_mock_extractor({})
 
         from linkedin_mcp_server.tools.company import register_company_tools
 
@@ -3243,13 +3074,15 @@ class TestGetCompanyEmployeesTool:
 
         serve_extractor(mock_extractor)
         tool_fn = await get_tool_fn(mcp, "get_company_employees")
-        await tool_fn("anthropic", mock_context, max_scrolls=8)
-        mock_extractor.get_company_employees.assert_awaited_once_with(
-            "anthropic", keywords=None, max_scrolls=8
+        await tool_fn("anthropic", mock_context, max_scrolls=25)
+
+        assert (
+            mock_extractor.get_company_employees.call_args.kwargs["max_scrolls"] == 25
         )
 
-    async def test_get_company_employees_rejects_invalid_max_scrolls(
-        self, mock_context
+    @pytest.mark.parametrize("max_scrolls", [0, 21])
+    async def test_get_company_employees_rejects_out_of_range_max_scrolls(
+        self, max_scrolls
     ):
         from fastmcp.exceptions import ValidationError
 
@@ -3261,13 +3094,25 @@ class TestGetCompanyEmployeesTool:
         with pytest.raises(ValidationError, match="max_scrolls"):
             await mcp.call_tool(
                 "get_company_employees",
-                {"company_name": "anthropic", "max_scrolls": 0},
+                {"company_name": "anthropic", "max_scrolls": max_scrolls},
             )
-        with pytest.raises(ValidationError, match="max_scrolls"):
-            await mcp.call_tool(
-                "get_company_employees",
-                {"company_name": "anthropic", "max_scrolls": 21},
-            )
+
+    async def test_get_company_employees_logs_max_scrolls(
+        self, mock_context, serve_extractor, caplog
+    ):
+        mock_extractor = _make_mock_extractor({})
+
+        from linkedin_mcp_server.tools.company import register_company_tools
+
+        mcp = FastMCP("test")
+        register_company_tools(mcp)
+
+        serve_extractor(mock_extractor)
+        tool_fn = await get_tool_fn(mcp, "get_company_employees")
+        with caplog.at_level(logging.INFO, logger="linkedin_mcp_server.tools.company"):
+            await tool_fn("anthropic", mock_context, max_scrolls=7)
+
+        assert "max_scrolls=7" in caplog.text
 
     async def test_get_company_employees_error(self, mock_context, serve_extractor):
         from fastmcp.exceptions import ToolError
@@ -3290,63 +3135,7 @@ class TestGetCompanyEmployeesTool:
             await tool_fn("anthropic", mock_context)
 
 
-class TestGetPostCommentsTool:
-    async def test_the_owner_result_is_returned_and_the_url_is_canonical(
-        self, mock_context, serve_extractor
-    ):
-        expected = {
-            "url": "https://www.linkedin.com/feed/update/urn:li:activity:7203847123456789012/",
-            "sections": {"post": "Post body\nComment one"},
-        }
-        extractor = _make_mock_extractor(expected)
-        serve_extractor(extractor)
-
-        from linkedin_mcp_server.tools.feed import register_feed_tools
-
-        mcp = FastMCP("test")
-        register_feed_tools(mcp)
-        tool_fn = await get_tool_fn(mcp, "get_post_comments")
-        result = await tool_fn(
-            "linkedin.com/feed/update/urn:li:activity:7203847123456789012/?utm=x",
-            mock_context,
-            max_scrolls=7,
-        )
-
-        assert result == expected
-        extractor.get_post_comments.assert_awaited_once_with(
-            "https://www.linkedin.com/feed/update/urn:li:activity:7203847123456789012/",
-            7,
-        )
-
-    async def test_it_is_registered_read_only(self):
-        from linkedin_mcp_server.tools.feed import register_feed_tools
-
-        mcp = FastMCP("test")
-        register_feed_tools(mcp)
-        tool = await mcp.get_tool("get_post_comments")
-
-        assert tool is not None
-        assert tool.annotations is not None
-        assert tool.annotations.read_only_hint is True
-        assert not tool.annotations.destructive_hint
-
-
 class TestFeedTools:
-    async def test_get_notifications(self, mock_context, serve_extractor):
-        from linkedin_mcp_server.tools.feed import register_feed_tools
-
-        expected = {
-            "url": "https://www.linkedin.com/notifications/",
-            "sections": {"notifications": "Ada replied"},
-        }
-        extractor = _make_mock_extractor(expected)
-        serve_extractor(extractor)
-        mcp = FastMCP("test")
-        register_feed_tools(mcp)
-        tool_fn = await get_tool_fn(mcp, "get_notifications")
-        assert await tool_fn(mock_context, max_scrolls=2) == expected
-        extractor.get_notifications.assert_awaited_once_with(max_scrolls=2)
-
     async def test_get_feed_success(self, mock_context, serve_extractor):
         mock_extractor = MagicMock()
         mock_extractor.extract_feed = AsyncMock(
@@ -3451,24 +3240,6 @@ class TestFeedTools:
             == RATE_LIMITED_SECTION_TEXT
         )
 
-    async def test_get_feed_preserves_partial_results(
-        self, mock_context, serve_extractor
-    ):
-        from linkedin_mcp_server.tools.feed import register_feed_tools
-
-        error = {"error_type": "list_incomplete", "error_message": "Time limit"}
-        extractor = MagicMock()
-        extractor.extract_feed = AsyncMock(
-            return_value=ExtractedSection(text="One post", references=[], error=error)
-        )
-        mcp = FastMCP("test")
-        register_feed_tools(mcp)
-        serve_extractor(extractor)
-        tool = await get_tool_fn(mcp, "get_feed")
-        result = await tool(mock_context)
-        assert result["sections"]["feed"] == "One post"
-        assert result["section_errors"]["feed"] == error
-
     async def test_get_feed_returns_section_errors(self, mock_context, serve_extractor):
         mock_extractor = MagicMock()
         mock_extractor.extract_feed = AsyncMock(
@@ -3518,40 +3289,59 @@ class TestFeedTools:
         with pytest.raises(ValidationError, match="num_posts"):
             await mcp.call_tool("get_feed", {"num_posts": 51})
 
+    async def test_get_feed_passes_max_scrolls(self, mock_context, serve_extractor):
+        mock_extractor = MagicMock()
+        mock_extractor.extract_feed = AsyncMock(
+            return_value=ExtractedSection(text="Post 1", references=[])
+        )
 
-class TestPostTools:
-    async def test_search_posts_success(self, mock_context, serve_extractor):
-        expected = {
-            "url": (
-                "https://www.linkedin.com/search/results/content/"
-                "?keywords=Buscamos+Unity&origin=FACETED_SEARCH"
-            ),
-            "sections": {"search_results": "Acme is hiring a Unity dev!"},
-        }
-        mock_extractor = _make_mock_extractor(expected)
-
-        from linkedin_mcp_server.tools.post import register_post_tools
+        from linkedin_mcp_server.tools.feed import register_feed_tools
 
         mcp = FastMCP("test")
-        register_post_tools(mcp)
+        register_feed_tools(mcp)
 
         serve_extractor(mock_extractor)
-        tool_fn = await get_tool_fn(mcp, "search_posts")
-        result = await tool_fn(
-            "Buscamos Unity",
-            mock_context,
-            date_posted="past-week",
-            content_type="documents",
-        )
-        assert "search_results" in result["sections"]
-        mock_extractor.search_posts.assert_awaited_once_with(
-            "Buscamos Unity",
-            date_posted="past-week",
-            max_pages=3,
-            content_type="documents",
-            sort_by=None,
+        tool_fn = await get_tool_fn(mcp, "get_feed")
+        await tool_fn(mock_context, num_posts=5, max_scrolls=3)
+        mock_extractor.extract_feed.assert_awaited_once_with(num_posts=5, max_scrolls=3)
+
+    async def test_get_feed_max_scrolls_defaults_to_none(
+        self, mock_context, serve_extractor
+    ):
+        mock_extractor = MagicMock()
+        mock_extractor.extract_feed = AsyncMock(
+            return_value=ExtractedSection(text="Post 1", references=[])
         )
 
+        from linkedin_mcp_server.tools.feed import register_feed_tools
+
+        mcp = FastMCP("test")
+        register_feed_tools(mcp)
+
+        serve_extractor(mock_extractor)
+        tool_fn = await get_tool_fn(mcp, "get_feed")
+        await tool_fn(mock_context)
+        mock_extractor.extract_feed.assert_awaited_once_with(
+            num_posts=10, max_scrolls=None
+        )
+
+    @pytest.mark.parametrize("max_scrolls", [0, 13])
+    async def test_get_feed_rejects_out_of_range_max_scrolls(
+        self, mock_context, max_scrolls
+    ):
+        """max_scrolls stays within 1-12: it can only shorten the default read."""
+        from fastmcp.exceptions import ValidationError
+
+        from linkedin_mcp_server.tools.feed import register_feed_tools
+
+        mcp = FastMCP("test")
+        register_feed_tools(mcp)
+
+        with pytest.raises(ValidationError, match="max_scrolls"):
+            await mcp.call_tool("get_feed", {"max_scrolls": max_scrolls})
+
+
+class TestPostTools:
     @pytest.mark.parametrize("sort_by", ["date", "relevance", None, ""])
     async def test_search_posts_mcp_call_forwards_sort_with_other_filters(
         self, sort_by, serve_extractor
@@ -3584,6 +3374,38 @@ class TestPostTools:
             sort_by=sort_by,
         )
 
+    async def test_search_posts_success(self, mock_context, serve_extractor):
+        expected = {
+            "url": (
+                "https://www.linkedin.com/search/results/content/"
+                "?keywords=Buscamos+Unity&origin=FACETED_SEARCH"
+            ),
+            "sections": {"search_results": "Acme is hiring a Unity dev!"},
+        }
+        mock_extractor = _make_mock_extractor(expected)
+
+        from linkedin_mcp_server.tools.post import register_post_tools
+
+        mcp = FastMCP("test")
+        register_post_tools(mcp)
+
+        serve_extractor(mock_extractor)
+        tool_fn = await get_tool_fn(mcp, "search_posts")
+        result = await tool_fn(
+            "Buscamos Unity",
+            mock_context,
+            date_posted="past-week",
+            content_type="documents",
+        )
+        assert "search_results" in result["sections"]
+        mock_extractor.search_posts.assert_awaited_once_with(
+            "Buscamos Unity",
+            date_posted="past-week",
+            content_type="documents",
+            max_pages=3,
+            sort_by=None,
+        )
+
     async def test_search_posts_validation_error_surfaced_as_tool_error(
         self, mock_context, serve_extractor
     ):
@@ -3591,7 +3413,7 @@ class TestPostTools:
         a ToolError carrying the same message, not the generic mask."""
         from fastmcp.exceptions import ToolError
 
-        from linkedin_mcp_server.scraping.contracts import FilterValidationError
+        from linkedin_mcp_server.linkedin.contracts import FilterValidationError
         from linkedin_mcp_server.tools.post import register_post_tools
 
         mock_extractor = MagicMock()
@@ -3626,327 +3448,6 @@ class TestPostTools:
             await mcp.call_tool("search_posts", {"keywords": "python", "max_pages": 0})
 
 
-class TestGetMyAnalyticsTool:
-    async def _tool(self, serve_extractor, expected):
-        from linkedin_mcp_server.tools.analytics import register_analytics_tools
-
-        mock_extractor = _make_mock_extractor(expected)
-        mcp = FastMCP("test")
-        register_analytics_tools(mcp)
-        serve_extractor(mock_extractor)
-        return mock_extractor, await get_tool_fn(mcp, "get_my_analytics")
-
-    async def test_defaults_request_every_section(self, mock_context, serve_extractor):
-        expected = {
-            "url": "https://www.linkedin.com/analytics/",
-            "sections": {"content": "Impressions"},
-        }
-        extractor, tool_fn = await self._tool(serve_extractor, expected)
-
-        result = await tool_fn(mock_context)
-
-        assert result == expected
-        args = extractor.get_my_analytics.await_args
-        assert args.args[0] == {
-            "content",
-            "audience",
-            "top_posts",
-            "profile_views",
-            "search_appearances",
-        }
-        assert args.kwargs["time_range"] is None
-        assert isinstance(args.kwargs["callbacks"], MCPContextProgressCallback)
-
-    async def test_passes_sections_time_range_and_max_scrolls(
-        self, mock_context, serve_extractor
-    ):
-        extractor, tool_fn = await self._tool(
-            serve_extractor, {"url": "u", "sections": {}}
-        )
-
-        await tool_fn(
-            mock_context,
-            sections="audience,top_posts",
-            time_range="90d",
-            max_scrolls=3,
-        )
-
-        args = extractor.get_my_analytics.await_args
-        assert args.args[0] == {"audience", "top_posts"}
-        assert args.kwargs["time_range"] == "90d"
-        assert args.kwargs["max_scrolls"] == 3
-
-    async def test_unknown_sections_are_reported(self, mock_context, serve_extractor):
-        _, tool_fn = await self._tool(
-            serve_extractor, {"url": "u", "sections": {"content": "x"}}
-        )
-
-        result = await tool_fn(mock_context, sections="content,bogus")
-
-        assert result["unknown_sections"] == ["bogus"]
-
-    async def test_invalid_time_range_is_refused_before_the_browser(
-        self, mock_context, serve_extractor
-    ):
-        from fastmcp.exceptions import ToolError
-
-        extractor, tool_fn = await self._tool(
-            serve_extractor, {"url": "u", "sections": {}}
-        )
-
-        with pytest.raises(ToolError, match="Invalid time_range"):
-            await tool_fn(mock_context, time_range="1y")
-
-        extractor.get_my_analytics.assert_not_awaited()
-
-    async def test_rejects_invalid_max_scrolls(self, mock_context):
-        from fastmcp.exceptions import ValidationError
-
-        from linkedin_mcp_server.tools.analytics import register_analytics_tools
-
-        mcp = FastMCP("test")
-        register_analytics_tools(mcp)
-
-        with pytest.raises(ValidationError):
-            await mcp.call_tool("get_my_analytics", {"max_scrolls": 0})
-
-    async def test_is_read_only(self):
-        from linkedin_mcp_server.tools.analytics import register_analytics_tools
-
-        mcp = FastMCP("test")
-        register_analytics_tools(mcp)
-
-        tool = await mcp.get_tool("get_my_analytics")
-        assert tool is not None
-        assert tool.annotations is not None
-        assert tool.annotations.read_only_hint is True
-        assert not tool.annotations.destructive_hint
-
-    async def test_scraper_errors_become_tool_errors(
-        self, mock_context, serve_extractor
-    ):
-        from fastmcp.exceptions import ToolError
-
-        from linkedin_mcp_server.exceptions import SessionExpiredError
-
-        extractor, tool_fn = await self._tool(
-            serve_extractor, {"url": "u", "sections": {}}
-        )
-        extractor.get_my_analytics = AsyncMock(side_effect=SessionExpiredError())
-
-        with pytest.raises(ToolError, match="Session expired"):
-            await tool_fn(mock_context)
-
-
-def _network_mcp() -> FastMCP:
-    from linkedin_mcp_server.tools.network import register_network_tools
-
-    mcp = FastMCP("test")
-    register_network_tools(mcp)
-    return mcp
-
-
-def _session_expires_on_the_readiness_call(monkeypatch) -> None:
-    """The DI layer finds the session dead and opens a login window."""
-    from linkedin_mcp_server.core.exceptions import AuthenticationError
-    from linkedin_mcp_server.exceptions import AuthenticationStartedError
-
-    browser = MagicMock()
-    browser.page = MagicMock()
-    for name, value in (
-        ("ensure_tool_ready_or_raise", AsyncMock(return_value=None)),
-        ("get_or_create_browser", AsyncMock(return_value=browser)),
-        (
-            "ensure_authenticated",
-            AsyncMock(side_effect=AuthenticationError("Session expired or invalid.")),
-        ),
-        ("close_browser", AsyncMock(return_value=None)),
-        (
-            "invalidate_auth_and_trigger_relogin",
-            AsyncMock(
-                side_effect=AuthenticationStartedError(
-                    "Session expired. A login browser window has been opened."
-                )
-            ),
-        ),
-    ):
-        monkeypatch.setattr(f"linkedin_mcp_server.dependencies.{name}", value)
-    monkeypatch.setattr(
-        "linkedin_mcp_server.dependencies.get_runtime_policy", lambda: "managed"
-    )
-
-
-class TestNetworkTools:
-    async def test_pending_invitations_default_to_twenty_received(
-        self, serve_extractor
-    ):
-        extractor = _make_mock_extractor(
-            {"url": "https://www.linkedin.com/mynetwork/", "sections": {}}
-        )
-        serve_extractor(extractor)
-
-        await _network_mcp().call_tool("get_pending_invitations", {})
-
-        extractor.get_pending_invitations.assert_awaited_once_with(
-            limit=20, kind="received"
-        )
-
-    async def test_pending_invitations_forward_kind_and_limit(self, serve_extractor):
-        expected = {
-            "url": "https://www.linkedin.com/mynetwork/invitation-manager/sent/",
-            "sections": {"invitations": "Ada Lovelace\nSent 2 days ago"},
-        }
-        extractor = _make_mock_extractor(expected)
-        serve_extractor(extractor)
-
-        result = await _network_mcp().call_tool(
-            "get_pending_invitations", {"kind": "sent", "limit": 100}
-        )
-
-        assert result.structured_content == expected
-        extractor.get_pending_invitations.assert_awaited_once_with(
-            limit=100, kind="sent"
-        )
-
-    @pytest.mark.parametrize(
-        ("arguments", "field"),
-        [
-            ({"kind": "accepted"}, "kind"),
-            ({"kind": "RECEIVED"}, "kind"),
-            ({"limit": 0}, "limit"),
-            ({"limit": 101}, "limit"),
-            ({"limit": "many"}, "limit"),
-        ],
-        ids=["unknown-kind", "kind-case", "limit-zero", "limit-over", "limit-text"],
-    )
-    async def test_pending_invitations_refuse_bad_input_before_the_browser(
-        self, serve_extractor, arguments, field
-    ):
-        from fastmcp.exceptions import ValidationError
-
-        ready = serve_extractor(_make_mock_extractor({}))
-
-        with pytest.raises(ValidationError, match=field):
-            await _network_mcp().call_tool("get_pending_invitations", arguments)
-
-        ready.assert_not_awaited()
-
-    async def test_withdraw_reduces_a_profile_url_to_the_username(
-        self, serve_extractor
-    ):
-        expected = {
-            "url": "https://www.linkedin.com/in/test-user/",
-            "status": "withdrawn",
-            "message": "Invitation withdrawn. State after withdrawal: connectable.",
-        }
-        extractor = _make_mock_extractor(expected)
-        serve_extractor(extractor)
-
-        result = await _network_mcp().call_tool(
-            "withdraw_invitation",
-            {"linkedin_username": "https://de.linkedin.com/in/test-user/?trk=x"},
-        )
-
-        assert result.structured_content == expected
-        extractor.withdraw_invitation.assert_awaited_once_with("test-user")
-
-    async def test_withdraw_needs_a_username(self, serve_extractor):
-        from fastmcp.exceptions import ValidationError
-
-        ready = serve_extractor(_make_mock_extractor({}))
-
-        with pytest.raises(ValidationError, match="linkedin_username"):
-            await _network_mcp().call_tool("withdraw_invitation", {})
-
-        ready.assert_not_awaited()
-
-    @pytest.mark.parametrize(
-        ("tool", "arguments"),
-        [
-            ("get_pending_invitations", {}),
-            ("withdraw_invitation", {"linkedin_username": "test-user"}),
-        ],
-    )
-    async def test_an_expired_session_opens_a_login_and_says_so(
-        self, monkeypatch, tool, arguments
-    ):
-        from fastmcp.exceptions import ToolError
-
-        _session_expires_on_the_readiness_call(monkeypatch)
-
-        with pytest.raises(ToolError, match="Session expired"):
-            await _network_mcp().call_tool(tool, arguments)
-
-    @pytest.mark.parametrize(
-        ("tool", "method", "arguments"),
-        [
-            ("get_pending_invitations", "get_pending_invitations", {}),
-            (
-                "withdraw_invitation",
-                "withdraw_invitation",
-                {"linkedin_username": "test-user"},
-            ),
-        ],
-    )
-    async def test_a_session_lost_mid_call_signs_in_without_offering_a_replay(
-        self, monkeypatch, serve_extractor, tool, method, arguments
-    ):
-        # The body may already have clicked. Only the readiness call may tell a
-        # client that nothing ran and a replay after sign-in is safe.
-        from fastmcp.exceptions import ToolError
-
-        from linkedin_mcp_server.core.exceptions import AuthenticationError
-        from linkedin_mcp_server.exceptions import AuthenticationStartedError
-
-        extractor = MagicMock()
-        setattr(
-            extractor,
-            method,
-            AsyncMock(side_effect=AuthenticationError("Session expired or invalid.")),
-        )
-        serve_extractor(extractor)
-        relogin = AsyncMock(
-            side_effect=AuthenticationStartedError("A login window has been opened.")
-        )
-        monkeypatch.setattr(
-            "linkedin_mcp_server.tools.network.handle_auth_error", relogin
-        )
-
-        with pytest.raises(ToolError, match="login window"):
-            await _network_mcp().call_tool(tool, arguments)
-
-        relogin.assert_awaited_once()
-        assert relogin.await_args is not None
-        assert not relogin.await_args.kwargs.get("nothing_ran_yet", False)
-
-    async def test_only_the_listing_is_read_only(self):
-        from linkedin_mcp_server.daemon_auth import a_repeat_could_change_something
-
-        mcp = _network_mcp()
-        listing = await mcp.get_tool("get_pending_invitations")
-        withdraw = await mcp.get_tool("withdraw_invitation")
-        assert listing is not None and withdraw is not None
-
-        assert listing.annotations is not None
-        assert listing.annotations.read_only_hint is True
-        assert listing.annotations.destructive_hint is not True
-        assert withdraw.annotations is not None
-        assert withdraw.annotations.destructive_hint is True
-        assert withdraw.annotations.read_only_hint is not True
-
-        # The rule the daemon applies before repeating a call for a client.
-        def context(name: str) -> Any:
-            ctx = MagicMock()
-            ctx.message.name = name
-            ctx.fastmcp_context.fastmcp = mcp
-            return ctx
-
-        assert await a_repeat_could_change_something(context("withdraw_invitation"))
-        assert not await a_repeat_could_change_something(
-            context("get_pending_invitations")
-        )
-
-
 class TestToolTimeouts:
     async def test_all_tools_have_global_timeout(self):
         from linkedin_mcp_server.server import create_mcp_server
@@ -3962,28 +3463,18 @@ class TestToolTimeouts:
             "get_company_profile",
             "get_company_posts",
             "get_job_details",
+            "get_job_apply_url",
             "search_jobs",
             "get_saved_jobs",
-            "get_job_apply_url",
-            "get_easy_apply_form",
-            "submit_easy_apply",
-            "save_job",
-            "unsave_job",
-            "archive_job",
-            "dismiss_job",
             "get_inbox",
             "get_conversation",
             "search_conversations",
             "archive_conversation",
             "send_message",
             "reply_to_conversation",
-            "get_pending_invitations",
-            "withdraw_invitation",
             "get_feed",
-            "get_notifications",
             "search_posts",
             "close_session",
-            "get_session_status",
         )
 
         for name in tool_names:
@@ -4008,31 +3499,168 @@ class TestToolTimeouts:
             "search_companies",
             "get_company_employees",
             "get_job_details",
+            "get_job_apply_url",
             "search_jobs",
             "get_saved_jobs",
-            "get_job_apply_url",
-            "get_easy_apply_form",
-            "submit_easy_apply",
-            "save_job",
-            "unsave_job",
-            "archive_job",
-            "dismiss_job",
             "get_inbox",
             "get_conversation",
             "search_conversations",
             "archive_conversation",
             "send_message",
             "reply_to_conversation",
-            "get_pending_invitations",
-            "withdraw_invitation",
             "get_feed",
-            "get_notifications",
             "search_posts",
             "close_session",
-            "get_session_status",
         )
 
         for name in tool_names:
             tool = await mcp.get_tool(name)
             assert tool is not None
             assert tool.timeout == DEFAULT_TOOL_TIMEOUT_SECONDS
+
+
+class _PageTouched(BaseException):
+    pass
+
+
+class _Tripwire:
+    def __getattr__(self, name: str) -> NoReturn:
+        raise _PageTouched(name)
+
+
+def _declares(schema: dict[str, Any], kind: str) -> bool:
+    return schema.get("type") == kind or any(
+        _declares(part, kind) for part in schema.get("anyOf", [])
+    )
+
+
+def _encodes_as_utf8(value: str) -> bool:
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    kind: Literal["page", "input_error", "other_error", "returned"]
+    acquired: int
+    message: str = ""
+
+
+class _ToolBoundary:
+    def __init__(self) -> None:
+        self.mcp = FastMCP("boundary")
+        for module_name in _TOOL_MODULES:
+            _register(self.mcp, module_name)
+        self.extractor = LinkedInExtractor(cast(Any, _Tripwire()))
+        self.acquired = 0
+        self.parameters: dict[str, dict[str, dict[str, Any]]] = {}
+
+    async def load(self) -> None:
+        for tool in await self.mcp.list_tools():
+            self.parameters[tool.name] = tool.parameters.get("properties", {})
+
+    async def ready(self, *args: object, **kwargs: object) -> LinkedInExtractor:
+        self.acquired += 1
+        return self.extractor
+
+    def cells(
+        self, kind: Literal["string", "array"]
+    ) -> Iterator[tuple[str, Mapping[str, object], str]]:
+        for _, tool_name, valid in _A_VALID_CALL:
+            for field, schema in self.parameters[tool_name].items():
+                if _declares(schema, kind) and (
+                    kind == "array" or not _declares(schema, "array")
+                ):
+                    yield tool_name, valid, field
+
+    async def call(self, tool_name: str, arguments: dict[str, object]) -> _Outcome:
+        self.acquired = 0
+        try:
+            await self.mcp.call_tool(tool_name, arguments)
+        except _PageTouched:
+            return _Outcome("page", self.acquired)
+        except (pydantic.ValidationError, FastMCPValidationError):
+            return _Outcome("input_error", self.acquired)
+        except CodedToolError as error:
+            kind = (
+                "input_error"
+                if error.code is ErrorCode.INVALID_ARGUMENT
+                else "other_error"
+            )
+            return _Outcome(kind, self.acquired, str(error))
+        except ToolError as error:
+            return _Outcome("other_error", self.acquired, str(error))
+        return _Outcome("returned", self.acquired)
+
+
+@pytest.fixture(scope="module")
+def tool_boundary() -> Iterator[_ToolBoundary]:
+    boundary = _ToolBoundary()
+    asyncio.run(boundary.load())
+    with pytest.MonkeyPatch.context() as patches:
+        for module_name in _TOOL_MODULES:
+            patches.setattr(
+                f"linkedin_mcp_server.tools.{module_name}.get_ready_extractor",
+                boundary.ready,
+            )
+        patches.setattr(Context, "report_progress", AsyncMock())
+        patches.setattr(logging.getLogger("fastmcp.server.server"), "disabled", True)
+        yield boundary
+
+
+_sendable_references = st.one_of(
+    references, known_job_addresses().map(lambda pair: pair[0])
+).filter(_encodes_as_utf8)
+
+
+@given(reference=_sendable_references)
+def test_bad_input_is_refused_before_the_browser_for_every_tool(
+    tool_boundary: _ToolBoundary, reference: str
+):
+    async def check() -> None:
+        for tool_name, valid, field in tool_boundary.cells("string"):
+            arguments = {**valid, field: reference}
+            if field == "thread_id":
+                arguments.pop("linkedin_username", None)
+            outcome = await tool_boundary.call(tool_name, arguments)
+            if outcome.kind == "input_error":
+                assert outcome.acquired == 0, (tool_name, field, reference, outcome)
+
+    asyncio.run(check())
+
+
+_facet_lists = st.lists(
+    st.one_of(
+        st.sampled_from(("F", "S", "O", "101728296", "101705918")),
+        st.text(max_size=12),
+    ),
+    max_size=5,
+)
+
+
+@given(values=_facet_lists)
+def test_a_list_argument_reads_the_same_as_its_json_string(
+    tool_boundary: _ToolBoundary, values: list[str]
+):
+    async def reach(tool_name: str, arguments: dict[str, object]) -> tuple[object, ...]:
+        search = AsyncMock(side_effect=_PageTouched(tool_name))
+        with patch.object(tool_boundary.extractor, tool_name, search):
+            outcome = await tool_boundary.call(tool_name, arguments)
+        if search.await_args is None:
+            return outcome, None
+        # What is left of the tool timeout differs between any two calls.
+        args, kwargs = search.await_args
+        kwargs.pop("tool_timeout", None)
+        return outcome, args, kwargs
+
+    async def check() -> None:
+        for tool_name, valid, field in tool_boundary.cells("array"):
+            encoded_values = json.dumps(values)
+            native = await reach(tool_name, {**valid, field: list(values)})
+            encoded = await reach(tool_name, {**valid, field: encoded_values})
+            assert native == encoded, (tool_name, field, values)
+
+    asyncio.run(check())

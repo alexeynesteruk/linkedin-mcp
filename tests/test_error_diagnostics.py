@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from linkedin_mcp_server.core.exceptions import PageReadError
 from linkedin_mcp_server.error_diagnostics import (
     ISSUE_URL,
     PACKET_GUIDANCE,
@@ -48,6 +49,43 @@ def test_build_issue_diagnostics_includes_existing_issues(monkeypatch, tmp_path)
     assert ISSUE_URL in issue_body
 
 
+def test_build_issue_diagnostics_logs_where_the_failure_happened(
+    monkeypatch, tmp_path, caplog
+):
+    monkeypatch.setenv("USER_DATA_DIR", str(tmp_path / "profile"))
+    monkeypatch.setattr(
+        "linkedin_mcp_server.error_diagnostics._find_existing_issues", lambda _: []
+    )
+
+    def read_an_entity() -> None:
+        raise KeyError("entityUrn")
+
+    try:
+        read_an_entity()
+    except KeyError as error:
+        build_issue_diagnostics(error, context="extract_page")
+
+    assert "in read_an_entity" in caplog.text
+    assert "KeyError: 'entityUrn'" in caplog.text
+
+
+@pytest.mark.parametrize("cause", [None, KeyError("entityUrn")])
+def test_build_issue_diagnostics_logs_an_own_error_only_with_its_cause(
+    monkeypatch, tmp_path, caplog, cause
+):
+    monkeypatch.setenv("USER_DATA_DIR", str(tmp_path / "profile"))
+    monkeypatch.setattr(
+        "linkedin_mcp_server.error_diagnostics._find_existing_issues", lambda _: []
+    )
+    error = PageReadError("Could not find a conversation")
+    error.__cause__ = cause
+
+    build_issue_diagnostics(error, context="get_conversation")
+
+    assert ("KeyError: 'entityUrn'" in caplog.text) is (cause is not None)
+    assert ("Could not find a conversation" in caplog.text) is (cause is not None)
+
+
 def test_format_tool_error_with_diagnostics_prefers_existing_issue_comment_flow():
     diagnostics = {
         "issue_template_path": "/tmp/issue.md",
@@ -67,7 +105,7 @@ def test_format_tool_error_with_diagnostics_prefers_existing_issue_comment_flow(
         },
     }
 
-    message = format_tool_error_with_diagnostics("Scrape failed", diagnostics)
+    message = format_tool_error_with_diagnostics("Read failed", diagnostics)
 
     assert "- Local diagnostic notes: /tmp/issue.md" in message
     assert "- Local trace artifacts: /tmp/trace" in message
@@ -83,7 +121,7 @@ def test_format_tool_error_with_diagnostics_prefers_existing_issue_comment_flow(
 
 def test_format_tool_error_empty_search_still_requires_packet_search():
     message = format_tool_error_with_diagnostics(
-        "Scrape failed",
+        "Read failed",
         {
             "issue_template_path": "/tmp/issue.md",
             "existing_issues": [],
@@ -267,59 +305,25 @@ def test_build_issue_diagnostics_keeps_sensitive_runtime_details_out_of_mcp_payl
     assert "upload" not in issue_body.lower()
 
 
-def test_build_issue_diagnostics_strips_proxy_credentials(monkeypatch, tmp_path):
-    """The notes file is what gets pasted into an issue. The proxy secret must not be in it."""
+def test_build_issue_diagnostics_redacts_proxy_credentials(monkeypatch, tmp_path):
+    from linkedin_mcp_server.config import get_config
+
     monkeypatch.setenv("USER_DATA_DIR", str(tmp_path / "profile"))
     monkeypatch.setattr(
         "linkedin_mcp_server.error_diagnostics._find_existing_issues",
         lambda payload: [],
     )
-    from linkedin_mcp_server.config.schema import BrowserConfig
-
-    username = "proxy-user-value"
-    secret = "proxy-secret-value"
-    monkeypatch.setattr(
-        "linkedin_mcp_server.core.proxy_errors._browser_config",
-        lambda: BrowserConfig(proxy_username=username, proxy_password=secret),
-    )
+    config = get_config()
+    config.browser.proxy_server = "http://gate.example:7000"
+    config.browser.proxy_username = "acctzone9"
+    config.browser.proxy_password = "s3cr3t"
 
     diagnostics = build_issue_diagnostics(
-        RuntimeError(f"tunnel failed http://{username}:{secret}@proxy.example:8080"),
-        context="search_people",
+        RuntimeError("failed via http://acctzone9:s3cr3t@gate.example:7000"),
+        context="read_person",
     )
 
     issue_body = Path(diagnostics["issue_template_path"]).read_text()
-    assert secret not in diagnostics["error_message"]
-    assert username not in diagnostics["error_message"]
-    assert secret not in issue_body
-    assert username not in issue_body
-    assert "***" in diagnostics["error_message"]
-
-
-def test_build_issue_diagnostics_strips_proxy_userinfo(monkeypatch, tmp_path):
-    """Notes paste the error string. Userinfo that is not in the credential fields still has to be gone."""
-    monkeypatch.setenv("USER_DATA_DIR", str(tmp_path / "profile"))
-    monkeypatch.setattr(
-        "linkedin_mcp_server.error_diagnostics._find_existing_issues",
-        lambda payload: [],
-    )
-    from linkedin_mcp_server.config.schema import BrowserConfig
-
-    user = "proxy-" + "user-value"
-    secret = "proxy-" + "secret-value"
-    server = f"http://{user}:{secret}@proxy.example:8080"
-    monkeypatch.setattr(
-        "linkedin_mcp_server.core.proxy_errors._browser_config",
-        lambda: BrowserConfig(proxy_server=server),
-    )
-
-    diagnostics = build_issue_diagnostics(
-        RuntimeError(f"tunnel failed {server}"),
-        context="search_people",
-    )
-
-    issue_body = Path(diagnostics["issue_template_path"]).read_text()
-    assert secret not in diagnostics["error_message"]
-    assert user not in diagnostics["error_message"]
-    assert secret not in issue_body
-    assert user not in issue_body
+    assert diagnostics["error_message"] == "failed via http://***:***@gate.example:7000"
+    assert "s3cr3t" not in issue_body
+    assert "acctzone9" not in issue_body

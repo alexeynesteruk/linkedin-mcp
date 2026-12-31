@@ -1,32 +1,33 @@
 """Exercise the public tool boundary with synthetic pages and a private local ledger."""
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 import json
+import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from fastmcp.exceptions import ToolError
 import pytest
+from mcp.types import TextContent
 
 from linkedin_mcp_server import account_safety as safety
 from linkedin_mcp_server.core.auth import raise_if_auth_route
 from linkedin_mcp_server.core.throttle import watch_responses
 from linkedin_mcp_server.core.utils import detect_rate_limit
-from linkedin_mcp_server.scraping.capture import (
+from linkedin_mcp_server.linkedin.capture import (
     CaptureMode,
     CapturePlan,
     SectionCapture,
 )
-from linkedin_mcp_server.scraping.connection_actions import ConnectionActions
-from linkedin_mcp_server.scraping.contracts import (
-    ExtractedSection,
+from linkedin_mcp_server.linkedin.connection_actions import ConnectionActions
+from linkedin_mcp_server.linkedin.contracts import (
     RATE_LIMITED_SECTION_TEXT,
+    ExtractedSection,
 )
-from linkedin_mcp_server.scraping.person import PersonScraper
-from linkedin_mcp_server.scraping.session import ScrapingSession
+from linkedin_mcp_server.linkedin.person import PersonReader
+from linkedin_mcp_server.linkedin.session import PageSession
 from linkedin_mcp_server.server import create_mcp_server
 
 
@@ -49,8 +50,10 @@ async def test_default_refuses_before_browser_but_allows_local_calls(
     else:
         monkeypatch.setenv("LINKEDIN_ACCESS_MODE", mode)
     mcp = create_mcp_server()
-    with pytest.raises(ToolError, match="paused"):
-        await mcp.call_tool("search_jobs", {"keywords": "synthetic"})
+    result = await mcp.call_tool("search_jobs", {"keywords": "synthetic"})
+    assert result.is_error
+    assert isinstance(result.content[0], TextContent)
+    assert re.search(r"paused", result.content[0].text)
     extractor.assert_not_awaited()
     for name in (
         "linkedin_ping",
@@ -91,10 +94,12 @@ async def test_bulk_discovery_refused_even_via_alias(
     monkeypatch.setenv("LINKEDIN_MCP_TOOL_ALIASES", "true")
     mcp = create_mcp_server()
     for tool in (name, "linkedin_" + name):
-        with pytest.raises(
-            ToolError, match="Bulk member|Only the main|requires keywords"
-        ):
-            await mcp.call_tool(tool, args)
+        result = await mcp.call_tool(tool, args)
+        assert result.is_error
+        assert isinstance(result.content[0], TextContent)
+        assert re.search(
+            r"Bulk member|Only the main|requires keywords", result.content[0].text
+        )
     extractor.assert_not_awaited()
 
 
@@ -102,8 +107,10 @@ async def test_opt_in_search_drops_bios_and_query_from_both_representations(
     monkeypatch, extractor
 ):
     mcp = create_mcp_server()
-    with pytest.raises(ToolError, match="operator opt-in"):
-        await mcp.call_tool("search_people", {"keywords": "private-query"})
+    result = await mcp.call_tool("search_people", {"keywords": "private-query"})
+    assert result.is_error
+    assert isinstance(result.content[0], TextContent)
+    assert re.search(r"operator opt-in", result.content[0].text)
     extractor.assert_not_awaited()
     monkeypatch.setenv("LINKEDIN_ACCESS_MODE", "targeted")
     extractor.return_value.search_people.return_value = {
@@ -298,8 +305,10 @@ async def test_cannot_read_state_fails_closed(extractor):
     path.parent.mkdir()
     path.write_text("bad state")
     mcp = create_mcp_server()
-    with pytest.raises(ToolError, match="safety state unavailable"):
-        await mcp.call_tool("search_jobs", {"keywords": "secret"})
+    result = await mcp.call_tool("search_jobs", {"keywords": "secret"})
+    assert result.is_error
+    assert isinstance(result.content[0], TextContent)
+    assert re.search(r"safety state unavailable", result.content[0].text)
     extractor.assert_not_awaited()
     assert "secret" not in json.dumps(safety.status())
     assert safety.status()["hold"]
@@ -329,10 +338,14 @@ async def test_mcp_discards_a_response_after_throttle_and_never_replays(extracto
         return {"url": "synthetic", "sections": {"search_results": "private"}}
 
     extractor.return_value.search_jobs.side_effect = refused
-    with pytest.raises(ToolError, match="Do not retry"):
-        await mcp.call_tool("search_jobs", {"keywords": "sample"})
-    with pytest.raises(ToolError, match="on hold"):
-        await mcp.call_tool("get_person_profile", {"linkedin_username": "sample"})
+    result = await mcp.call_tool("search_jobs", {"keywords": "sample"})
+    assert result.is_error
+    assert isinstance(result.content[0], TextContent)
+    assert re.search(r"Do not retry", result.content[0].text)
+    result = await mcp.call_tool("get_person_profile", {"linkedin_username": "sample"})
+    assert result.is_error
+    assert isinstance(result.content[0], TextContent)
+    assert re.search(r"on hold", result.content[0].text)
     extractor.assert_awaited_once()
     result = await mcp.call_tool("linkedin_health", {})
     assert (
@@ -357,14 +370,14 @@ async def test_withdraw_and_username_resolution_share_the_person_budget():
 async def test_profile_and_search_never_scroll_even_with_high_requested_limit(
     monkeypatch, extractor
 ):
-    extractor.return_value.scrape_person.return_value = {
+    extractor.return_value.read_person.return_value = {
         "url": "sample",
         "sections": {"main_profile": "sample"},
     }
     await create_mcp_server().call_tool(
         "get_person_profile", {"linkedin_username": "sample", "max_scrolls": 50}
     )
-    assert extractor.return_value.scrape_person.await_args.kwargs["max_scrolls"] == 0
+    assert extractor.return_value.read_person.await_args.kwargs["max_scrolls"] == 0
 
     monkeypatch.setenv("LINKEDIN_ACCESS_MODE", "targeted")
     session = MagicMock()
@@ -378,7 +391,7 @@ async def test_profile_and_search_never_scroll_even_with_high_requested_limit(
     content._extract_root_content.return_value = {"text": "", "references": []}
     navigator = AsyncMock()
     capture = SectionCapture(session, navigator, content)
-    scraper = PersonScraper(session, navigator, capture, MagicMock())
+    scraper = PersonReader(session, navigator, capture, MagicMock())
     async with safety.browser_access("search_people", {"keywords": "sample"}):
         await scraper.search_people("sample")
     content._extract_root_content.assert_awaited_once()
@@ -388,7 +401,7 @@ async def test_profile_and_search_never_scroll_even_with_high_requested_limit(
 
 @pytest.mark.parametrize("tool", ["connect_with_person", "withdraw_invitation"])
 async def test_invitation_profile_reads_do_not_scroll(tool):
-    session = MagicMock(spec=ScrapingSession)
+    session = MagicMock(spec=PageSession)
     session.page = MagicMock(url="https://www.linkedin.com/in/sample/")
     session.page.wait_for_selector = AsyncMock()
     session.page.evaluate = AsyncMock(return_value=None)
@@ -396,9 +409,9 @@ async def test_invitation_profile_reads_do_not_scroll(tool):
     content = AsyncMock()
     content._extract_root_content.return_value = {"text": "", "references": []}
     capture = SectionCapture(session, navigator, content)
-    person = PersonScraper(session, navigator, capture, AsyncMock())
+    person = PersonReader(session, navigator, capture, AsyncMock())
     actions = ConnectionActions(
-        session, navigator, lambda name: person.scrape_person(name, {"main_profile"})
+        session, navigator, lambda name: person.read_person(name, {"main_profile"})
     )
     async with safety.browser_access(tool, {}):
         result = await getattr(actions, tool)("sample")
@@ -421,7 +434,7 @@ async def test_warning_arriving_during_contact_overlay_wait_stops_extraction():
         "text": "Automated activity detected",
         "references": [],
     }
-    capture = SectionCapture(ScrapingSession(page), AsyncMock(), content)
+    capture = SectionCapture(PageSession(page), AsyncMock(), content)
     with pytest.raises(safety.AccessBlocked):
         async with safety.browser_access(
             "get_my_profile", {"sections": "contact_info"}
@@ -444,7 +457,7 @@ async def test_warning_blocks_connection_dialog_actions(dialog):
     page.keyboard.press = AsyncMock()
     page.evaluate = AsyncMock(return_value=True)
     page.wait_for_selector = AsyncMock()
-    actions = ConnectionActions(ScrapingSession(page), AsyncMock(), AsyncMock())
+    actions = ConnectionActions(PageSession(page), AsyncMock(), AsyncMock())
     tool = "withdraw_invitation" if dialog == "withdrawal" else "connect_with_person"
     with pytest.raises(safety.AccessBlocked):
         async with safety.browser_access(tool, {}):
@@ -479,7 +492,7 @@ async def test_delayed_warning_not_dismissed(notice):
 
 
 async def test_navigation_failure_omits_personal_diagnostics(caplog):
-    from linkedin_mcp_server.scraping.navigation import PageNavigator
+    from linkedin_mcp_server.linkedin.navigation import PageNavigator
 
     session = MagicMock()
     secret = "https://www.linkedin.com/in/private-name/"

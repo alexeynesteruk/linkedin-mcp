@@ -9,17 +9,15 @@ import logging
 from typing import Annotated, Any
 
 from fastmcp import Context, FastMCP
-from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from linkedin_mcp_server.callbacks import MCPContextProgressCallback
 from linkedin_mcp_server.config.schema import DEFAULT_TOOL_TIMEOUT_SECONDS
-from linkedin_mcp_server.core.exceptions import AuthenticationError
-from linkedin_mcp_server.dependencies import get_ready_extractor, handle_auth_error
-from linkedin_mcp_server.error_handler import raise_tool_error
-from linkedin_mcp_server.scraping import parse_analytics_sections
-from linkedin_mcp_server.scraping.contracts import FilterValidationError
-from linkedin_mcp_server.scraping.fields import normalize_analytics_time_range
+from linkedin_mcp_server.dependencies import get_ready_extractor, tool_errors
+from linkedin_mcp_server.error_handler import CodedToolError, ErrorCode
+from linkedin_mcp_server.linkedin import parse_analytics_sections
+from linkedin_mcp_server.linkedin.contracts import FilterValidationError
+from linkedin_mcp_server.linkedin.fields import normalize_analytics_time_range
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +33,7 @@ def register_analytics_tools(
         annotations={"readOnlyHint": True, "openWorldHint": True},
         tags={"analytics", "scraping"},
     )
+    @tool_errors
     async def get_my_analytics(
         ctx: Context,
         sections: str | None = None,
@@ -76,35 +75,26 @@ def register_analytics_tools(
         try:
             normalize_analytics_time_range(time_range)
         except FilterValidationError as e:
-            raise ToolError(str(e)) from e
+            raise CodedToolError(str(e), ErrorCode.INVALID_ARGUMENT) from e
 
-        try:
-            extractor = await get_ready_extractor(ctx, tool_name="get_my_analytics")
-            requested, unknown = parse_analytics_sections(sections)
+        extractor = await get_ready_extractor(ctx, tool_name="get_my_analytics")
+        requested, unknown = parse_analytics_sections(sections)
 
-            logger.info(
-                "Scraping own analytics (sections=%s, time_range=%s)",
-                sections,
-                time_range,
-            )
+        logger.info(
+            "Scraping own analytics (sections=%s, time_range=%s)",
+            sections,
+            time_range,
+        )
 
-            cb = MCPContextProgressCallback(ctx)
-            result = await extractor.get_my_analytics(
-                requested,
-                time_range=time_range,
-                callbacks=cb,
-                max_scrolls=max_scrolls,
-            )
+        cb = MCPContextProgressCallback(ctx)
+        result = await extractor.get_my_analytics(
+            requested,
+            time_range=time_range,
+            callbacks=cb,
+            max_scrolls=max_scrolls,
+        )
 
-            if unknown:
-                result["unknown_sections"] = unknown
+        if unknown:
+            result["unknown_sections"] = unknown
 
-            return result
-
-        except AuthenticationError as e:
-            try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, "get_my_analytics")
-        except Exception as e:
-            raise_tool_error(e, "get_my_analytics")  # NoReturn
+        return result

@@ -30,13 +30,13 @@ from patchright.async_api import async_playwright
 
 from linkedin_mcp_server.core.exceptions import (
     AuthenticationError,
-    LinkedInScraperException,
+    LinkedInOperationError,
 )
-from linkedin_mcp_server.scraping import job_pages
-from linkedin_mcp_server.scraping.content import PageContentReader
-from linkedin_mcp_server.scraping.job_pages import JobPageReader
-from linkedin_mcp_server.scraping.navigation import PageNavigator
-from linkedin_mcp_server.scraping.session import ScrapingSession
+from linkedin_mcp_server.linkedin import job_pages
+from linkedin_mcp_server.linkedin.content import PageContentReader
+from linkedin_mcp_server.linkedin.job_pages import JobPageReader
+from linkedin_mcp_server.linkedin.navigation import PageNavigator
+from linkedin_mcp_server.linkedin.session import PageSession
 
 pytestmark = [
     pytest.mark.browser_dom,
@@ -147,7 +147,7 @@ def _short_waits(monkeypatch):
 
 
 def _reader(page) -> JobPageReader:
-    session = ScrapingSession(page)
+    session = PageSession(page)
     return JobPageReader(session, PageNavigator(session), PageContentReader(session))
 
 
@@ -159,7 +159,7 @@ async def act(page, html: str, job_id: str) -> str:
     with (
         patch.object(reader._navigator, "_navigate_to_page", new_callable=AsyncMock),
         patch.object(
-            ScrapingSession,
+            PageSession,
             "scroll_job_sidebar",
             new_callable=AsyncMock,
             return_value=False,
@@ -199,7 +199,7 @@ async def test_a_redesigned_reload_counts_each_card_once(dom_page):
     html = search(redesigned_card("222"), redesigned_card("333"))
 
     assert await lists(dom_page, html, "111", min_cards=2) is False
-    with pytest.raises(LinkedInScraperException, match="3 were expected"):
+    with pytest.raises(LinkedInOperationError, match="3 were expected"):
         await lists(dom_page, html, "111", min_cards=3)
 
 
@@ -259,7 +259,7 @@ async def test_a_reloaded_search_without_the_card_does_not_list_it(dom_page):
     with (
         patch.object(reader._navigator, "_navigate_to_page", new_callable=AsyncMock),
         patch.object(
-            ScrapingSession,
+            PageSession,
             "scroll_job_sidebar",
             new_callable=AsyncMock,
             return_value=False,
@@ -287,7 +287,7 @@ async def lists(
     with (
         patch.object(reader._navigator, "_navigate_to_page", new_callable=AsyncMock),
         patch.object(
-            ScrapingSession,
+            PageSession,
             "scroll_job_sidebar",
             new_callable=AsyncMock,
             return_value=scroll_raised,
@@ -297,14 +297,14 @@ async def lists(
 
 
 async def test_a_reload_that_rendered_no_card_confirms_nothing(dom_page):
-    with pytest.raises(LinkedInScraperException, match="rendered no result cards"):
+    with pytest.raises(LinkedInOperationError, match="rendered no result cards"):
         await lists(dom_page, search(), "111")
 
 
 async def test_a_reload_that_rendered_fewer_cards_confirms_nothing(dom_page):
     """A rail that stopped short of the cards it showed before may also stop
     short of the job's."""
-    with pytest.raises(LinkedInScraperException, match="2 were expected"):
+    with pytest.raises(LinkedInOperationError, match="2 were expected"):
         await lists(dom_page, search(card("222")), "111", min_cards=2)
 
 
@@ -321,7 +321,7 @@ async def test_the_dismissal_reports_the_cards_the_search_showed(dom_page):
     with (
         patch.object(reader._navigator, "_navigate_to_page", new_callable=AsyncMock),
         patch.object(
-            ScrapingSession,
+            PageSession,
             "scroll_job_sidebar",
             new_callable=AsyncMock,
             return_value=False,
@@ -331,32 +331,32 @@ async def test_the_dismissal_reports_the_cards_the_search_showed(dom_page):
 
 
 async def test_a_rail_that_could_not_be_scrolled_confirms_nothing(dom_page):
-    with pytest.raises(LinkedInScraperException, match="could not be scrolled"):
+    with pytest.raises(LinkedInOperationError, match="could not be scrolled"):
         await lists(dom_page, search(card("222")), "111", scroll_raised=True)
 
 
 async def test_a_search_that_lost_its_keywords_confirms_nothing(dom_page):
     landing = "https://www.linkedin.com/jobs/search/?keywords=Other"
-    with pytest.raises(LinkedInScraperException, match="lost its keywords"):
+    with pytest.raises(LinkedInOperationError, match="lost its keywords"):
         await lists(dom_page, search(card("222")), "111", landing=landing)
 
 
 async def test_a_search_that_lost_its_query_confirms_nothing(dom_page):
     landing = "https://www.linkedin.com/jobs/search/"
-    with pytest.raises(LinkedInScraperException, match="lost its keywords"):
+    with pytest.raises(LinkedInOperationError, match="lost its keywords"):
         await lists(dom_page, search(card("222")), "111", landing=landing)
 
 
 async def test_a_search_moved_to_another_place_confirms_nothing(dom_page):
     landing = "https://www.linkedin.com/jobs/search/?keywords=Engineer&geoId=105015875"
-    with pytest.raises(LinkedInScraperException, match="lost its geoId"):
+    with pytest.raises(LinkedInOperationError, match="lost its geoId"):
         await lists(
             dom_page, search(card("222")), "111", landing=landing, asked=WORLDWIDE_URL
         )
 
 
 async def test_a_search_that_lost_its_place_confirms_nothing(dom_page):
-    with pytest.raises(LinkedInScraperException, match="lost its geoId"):
+    with pytest.raises(LinkedInOperationError, match="lost its geoId"):
         await lists(dom_page, search(card("222")), "111", asked=WORLDWIDE_URL)
 
 
@@ -388,7 +388,7 @@ async def act_in_place(
             reader._navigator, "_navigate_to_page", new_callable=AsyncMock
         ) as navigate,
         patch.object(
-            ScrapingSession, "scroll_job_sidebar", new_callable=AsyncMock
+            PageSession, "scroll_job_sidebar", new_callable=AsyncMock
         ) as scroll,
     ):
         outcomes = [
@@ -542,12 +542,12 @@ async def test_a_posting_title_set_late_is_waited_for(dom_page):
 async def test_a_posting_title_that_never_takes_shape_is_an_error(dom_page):
     html = "<title>(3) LinkedIn</title><main></main>"
 
-    with pytest.raises(LinkedInScraperException, match=r"'\(3\) LinkedIn'"):
+    with pytest.raises(LinkedInOperationError, match=r"'\(3\) LinkedIn'"):
         await read_title(dom_page, POSTING_URL, html)
 
 
 async def test_a_navigation_off_the_posting_is_an_error(dom_page):
     html = "<title>Engineer | Acme | LinkedIn</title><main></main>"
 
-    with pytest.raises(LinkedInScraperException, match="/jobs/view/222/"):
+    with pytest.raises(LinkedInOperationError, match="/jobs/view/222/"):
         await read_title(dom_page, "https://www.linkedin.com/jobs/view/222/", html)
