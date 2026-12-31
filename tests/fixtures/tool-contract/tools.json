@@ -727,7 +727,7 @@
             }
           ],
           "default": null,
-          "description": "Maximum pagination attempts per section (same as get_person_profile)."
+          "description": "Maximum pagination attempts per section of your own profile."
         }
       },
       "type": "object",
@@ -892,7 +892,7 @@
   {
     "name": "get_post_comments",
     "title": "Get Post Comments",
-    "description": "Get a single LinkedIn post with its full comment thread.\n\nUse this to read the comments (and nested replies) other people left on\na post, for example on the authenticated user's own posts. Obtain post\nURLs from references[\"feed\"] (get_feed), the posts sections of\nget_person_profile / get_my_profile, or get_company_posts. Read-only:\nnothing is liked, replied to or posted.",
+    "description": "Get a single LinkedIn post with its full comment thread.\n\nUse a permalink supplied by the user or a verified post permalink from\nget_feed, search_posts or get_company_posts. Never match references to\nposts by position. Reading comments and nested replies leaves the post\nunchanged.",
     "inputSchema": {
       "properties": {
         "post_url": {

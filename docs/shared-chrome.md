@@ -13,6 +13,12 @@ Chrome profile on a persistent volume owned by Chrome. Each client uses the
 same MCP endpoint. CDP skips local browser import and never needs the Mac
 Keychain. If the session expires, the operator signs in through that Chrome.
 
+Set `TRANSPORT=streamable-http` or pass `--transport streamable-http`.
+Without either, a noninteractive server defaults to stdio. Keep HTTP on
+loopback behind an authenticated route. The CDP endpoint must be reachable
+on loopback from the MCP container, for example through a shared network
+namespace with Chrome.
+
 Supply `LINKEDIN_HTTP_TOKEN`, `LINKEDIN_CDP_URL` and
 `LINKEDIN_SAFETY_DATABASE_URL` through the service environment when starting
 the container. Mount the database CA read-only. Keep secrets, profiles and

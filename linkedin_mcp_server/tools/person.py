@@ -422,7 +422,7 @@ def register_person_tools(
                 Available sections: experience, education, interests, honors, volunteering, languages, certifications, skills, projects, contact_info, posts, comments
                 Examples: "experience,education", "contact_info", "skills,projects"
                 Default (None) scrapes only the main profile page.
-            max_scrolls: Maximum pagination attempts per section (same as get_person_profile).
+            max_scrolls: Maximum pagination attempts per section of your own profile.
 
         Returns:
             Dict with url, sections (name -> raw text), and optional references and section_errors.
@@ -430,8 +430,8 @@ def register_person_tools(
             Sections may be absent if extraction yielded no content for that page.
             contact_info is read only from an accepted contact-overlay root. If no such root
             is found, the section is omitted and section_errors explains the failure;
-            underlying profile text and links are never substituted. Existing suspected
-            rate-limit retry and stop behavior is retained.
+            underlying profile text and links are never substituted. A suspected rate
+            limit stops the call and places the account on hold.
             Includes unknown_sections when unrecognised names are passed.
         """
         try:

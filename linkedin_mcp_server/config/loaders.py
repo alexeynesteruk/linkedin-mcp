@@ -722,11 +722,9 @@ def load_from_args(config: AppConfig, argv: Sequence[str]) -> AppConfig:
         "--claim-profile-root",
         action="store_true",
         help=(
-            "Take over a non-default profile directory that this server will "
-            "not claim on its own: one whose parent already holds other files, "
-            "or one carrying an ownership marker written for a different path. "
-            "Needed once; this server moves and deletes that whole parent when "
-            "it rotates or clears a session"
+            "Claim a non-default profile root after reviewing its contents. "
+            "Rotation moves session files into a backup under the profile's "
+            "parent. Logout removes the session files and backups."
         ),
     )
 

@@ -407,8 +407,8 @@ def _refusal_message(profile_dir: Path, claimed: Path | None) -> str:
 def _unclaimable_message(profile_dir: Path) -> str:
     return (
         f"Refusing to use {profile_dir} as a browser profile: "
-        f"{profile_dir.parent} already holds files that are not ours, and this "
-        "server moves and deletes that whole directory when it rotates or "
-        "clears a session. Point USER_DATA_DIR at an empty directory, or start "
-        "once with --claim-profile-root if this really is the right place."
+        f"{profile_dir.parent} already holds files that are not ours. "
+        "Point USER_DATA_DIR at a profile under a dedicated empty parent. "
+        "Use --claim-profile-root only after reviewing the parent directory. "
+        "Rotation and logout can move or delete session files there."
     )

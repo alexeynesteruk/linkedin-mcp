@@ -13,7 +13,7 @@ Feed, post search and company post results may include `posts` with short excerp
   <a href="https://github.com/stickerdaniel/linkedin-mcp-server/blob/main/LICENSE" target="_blank"><img src="https://img.shields.io/badge/License-Apache%202.0-%233fb950?labelColor=32383f" alt="License"></a>
 </p>
 
-An MCP server that connects AI assistants like Claude to LinkedIn through your own logged-in browser session. Look up profiles and companies, send messages, manage your inbox, or search for jobs. All browser actions run locally on your machine.
+An MCP server that connects AI assistants like Claude to LinkedIn through your own logged-in browser session. Look up profiles and companies, send messages, manage your inbox, or search for jobs. Browser actions run where the server launches or attaches to Chrome.
 
 > This is an independent open-source project, not affiliated with, authorized by, endorsed by, or sponsored by LinkedIn or Microsoft. LinkedIn is a trademark of LinkedIn Corporation and is used here only to identify the service this software interacts with.
 
@@ -60,7 +60,7 @@ Use code <strong>FOUNDING20</strong> for 20% off your first year <a href="https:
 | Tool | Description |
 |------|-------------|
 | `get_person_profile` | Read the main page of one specifically requested member without scrolling or extra sections. |
-| `get_my_profile` | Read your own profile using the same selectable sections. If LinkedIn leaves the profile name unresolved, extra sections report errors. |
+| `get_my_profile` | Read your own profile with optional sections such as experience, education and posts. If LinkedIn leaves the profile name unresolved, extra sections report errors. |
 | `get_my_analytics` | Read your own analytics dashboards: content, audience, top posts, profile views and search appearances, with an optional time range. |
 | `connect_with_person` | Send or accept a connection request. Omit the note or pass `""` to proceed without one. The tool rejects whitespace-only notes and disallowed control characters before opening the profile. A note the invite dialog cannot hold whole (200 characters without Premium, 300 with) returns `note_too_long` with the limit, and a profile that only accepts an invitation with a note returns `note_required`; nothing is sent in either case. |
 | `get_sidebar_profiles` | Disabled by account policy. |
@@ -159,8 +159,8 @@ AI agent? Get a quick confirmation from the user before enabling automatic updat
 - `--auto-import` / `--no-auto-import` - Import a session from a signed-in local browser on the first tool call that needs one, before falling back to manual login (default: on). Skipped in Docker and on a non-loopback HTTP bind. On macOS the keychain may prompt once.
 - `--logout` - Clear the stored session
 - `--login-viewer` - Docker only: show the `--login` browser at a token-protected URL on port 6080 (see [Authentication](#authentication))
-- `--user-data-dir PATH` - Browser profile directory (default: ~/.linkedin-mcp/profile). Rotating or clearing a session deletes this directory *and its parent*, which holds the stored cookies and derived profiles.
-- `--claim-profile-root` - Take over a profile directory the server will not claim on its own, such as one whose parent already holds other files. Needed once per directory.
+- `--user-data-dir PATH` - Browser profile directory (default: ~/.linkedin-mcp/profile). Use a dedicated parent directory. Rotation moves the profile, cookies, source state and runtime profiles into an `invalid-state-*` backup there. Logout deletes those artifacts and backups but keeps the parent.
+- `--claim-profile-root` - Use once only after reviewing the parent directory. Empty or recognized session roots are claimed automatically.
 
 **Transport:**
 
@@ -322,6 +322,11 @@ while a container is running.
 ## Claude Desktop MCP Bundle (formerly DXT)
 
 **Prerequisites:** [Claude Desktop](https://claude.ai/download).
+
+A bundle built from this fork starts paused and passes `--no-auto-import` even
+if your shell enables browser import. Review [account safety](docs/account-safety.md)
+before enabling tools. Use [shared Chrome](docs/shared-chrome.md) for a hosted
+session. The following download and sign-in steps describe the upstream bundle.
 
 ### Installation
 
@@ -514,8 +519,8 @@ username.
 - `--auto-import` / `--no-auto-import` - Import a session from a signed-in local browser on the first tool call that needs one, before falling back to manual login (ignored in Docker). On macOS the keychain may prompt once.
 - `--logout` - Clear the stored session and every profile derived from it
 - `--login-viewer` - With `--login`, show the login browser at a token-protected URL on port 6080. Needs the profile mount from [Authentication](#authentication).
-- `--user-data-dir PATH` - Browser profile directory (default: ~/.linkedin-mcp/profile). Rotating or clearing a session deletes this directory *and its parent*, which holds the stored cookies and derived profiles.
-- `--claim-profile-root` - Take over a profile directory the server will not claim on its own, such as one whose parent already holds other files. Needed once per directory.
+- `--user-data-dir PATH` - Browser profile directory (default: ~/.linkedin-mcp/profile). Use a dedicated parent directory. Rotation moves the profile, cookies, source state and runtime profiles into an `invalid-state-*` backup there. Logout deletes those artifacts and backups but keeps the parent.
+- `--claim-profile-root` - Use once only after reviewing the parent directory. Empty or recognized session roots are claimed automatically.
 
 **Transport:**
 
@@ -710,11 +715,11 @@ The server starts paused. Configure the [shared ledger](docs/account-safety.md) 
 
 - `--login` - Open a browser to sign in and save the session
 - `--import-from-browser [BROWSER]` - Reuse a session from a locally signed-in Chromium browser (`chrome`, `chromium`, `brave`, `edge`, `arc`, `vivaldi`, `helium`, `yandex`, `whale`, `coccoc`, `opera`, `opera_gx`, `auto`). Bare flag picks `auto`, the most recently used browser with a live LinkedIn session.
-- `--auto-import` / `--no-auto-import` - Import a session from a signed-in local browser on the first tool call that needs one, before falling back to manual login (default: on). Skipped in Docker and on a non-loopback HTTP bind. On macOS the keychain may prompt once.
+- `--auto-import` / `--no-auto-import` - Import a session from a signed-in local browser on the first tool call that needs one, before falling back to manual login (default: on). Skipped with shared Chrome, in Docker and on a non-loopback HTTP bind. On macOS the keychain may prompt once.
 - `--status` - Check sign-in against LinkedIn and exit. During a hold use the offline `get_session_status` tool or `linkedin_health` instead.
 - `--logout` - Clear the stored session
-- `--user-data-dir PATH` - Browser profile directory (default: ~/.linkedin-mcp/profile). Rotating or clearing a session deletes this directory *and its parent*, which holds the stored cookies and derived profiles.
-- `--claim-profile-root` - Take over a profile directory the server will not claim on its own, such as one whose parent already holds other files. Needed once per directory.
+- `--user-data-dir PATH` - Browser profile directory (default: ~/.linkedin-mcp/profile). Use a dedicated parent directory. Rotation moves the profile, cookies, source state and runtime profiles into an `invalid-state-*` backup there. Logout deletes those artifacts and backups but keeps the parent.
+- `--claim-profile-root` - Use once only after reviewing the parent directory. Empty or recognized session roots are claimed automatically.
 
 **Transport:**
 
@@ -759,7 +764,7 @@ The server starts paused. Configure the [shared ledger](docs/account-safety.md) 
 **HTTP Mode Example (for web-based MCP clients):**
 
 ```bash
-uv run -m linkedin_mcp_server --transport streamable-http --host 127.0.0.1 --port 8000 --path /mcp
+uv run --locked -m linkedin_mcp_server --no-auto-import --transport streamable-http --host 127.0.0.1 --port 8000 --path /mcp
 ```
 
 **Claude Desktop:**
@@ -769,7 +774,7 @@ uv run -m linkedin_mcp_server --transport streamable-http --host 127.0.0.1 --por
   "mcpServers": {
     "mcp-server-linkedin": {
       "command": "uv",
-      "args": ["--directory", "/path/to/linkedin-mcp-server", "run", "-m", "linkedin_mcp_server"]
+      "args": ["--directory", "/path/to/linkedin-mcp", "run", "--locked", "-m", "linkedin_mcp_server", "--no-auto-import"]
     }
   }
 }
@@ -814,7 +819,7 @@ uv run -m linkedin_mcp_server --transport streamable-http --host 127.0.0.1 --por
 <details>
 <summary>Python/Patchright issues</summary>
 
-- Check Python version: `python --version` (should be 3.12.4+)
+- Check Python version: `python --version` (requires Python 3.12.4 or newer, below 3.15)
 - Reinstall Patchright: `uv run patchright install chromium`
 - Reinstall dependencies: `uv sync --reinstall`
 
@@ -825,7 +830,7 @@ uv run -m linkedin_mcp_server --transport streamable-http --host 127.0.0.1 --por
 
 - *Page operations failing* (elements not found, navigation hangs): increase the browser page-op timeout: `--timeout 10000` or `TIMEOUT=10000` (milliseconds, default 5000).
 - *Entire tool calls timing out* (e.g. multi-section profiles, cold-start Chromium, slow containers): increase the per-tool execution timeout: `--tool-timeout 300` or `TOOL_TIMEOUT=300` (seconds, default 180).
-- *First tool call with no session*: if a locally logged-in browser has a live LinkedIn session, the server auto-imports it (see `AUTO_IMPORT_FROM_BROWSER` / `--auto-import`) instead of forcing a manual login. On macOS the keychain may prompt once for Safe Storage access. If no importable browser session exists, it falls back to opening a login window and waits up to `LOGIN_INLINE_WAIT` seconds (default 25, max 45; `--login-inline-wait`) so a quick sign-in resolves in one call. If the wait elapses, the tool returns a pending signal and the model retries in about 30 seconds. Neither the auto-import nor the inline wait applies under Docker or when the server is bound to a non-loopback HTTP host. Create the session on the host with `--login`, or use the explicit Docker `--login --login-viewer` command.
+- *First tool call with no session*. The examples above disable automatic browser import. For a standalone local profile, run `uv run --locked -m linkedin_mcp_server --login` and complete sign-in. With [shared Chrome](docs/shared-chrome.md), sign in through the attached browser. CDP mode rejects `--login`, `--logout` and `--import-from-browser`.
 - Users on slow connections may need higher values for either.
 
 </details>

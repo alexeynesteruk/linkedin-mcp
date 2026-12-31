@@ -150,7 +150,7 @@ before troubleshooting a login.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `USER_DATA_DIR` | `~/.linkedin-mcp/profile` | Browser profile directory. The container default always works; any other path needs one run with `--claim-profile-root` first. |
+| `USER_DATA_DIR` | `~/.linkedin-mcp/profile` | Browser profile directory. Use a dedicated parent. Empty or recognized session roots are claimed automatically. Review any other parent before using `--claim-profile-root`. |
 | `LOG_LEVEL` | `WARNING` | Logging level: DEBUG, INFO, WARNING, ERROR |
 | `TIMEOUT` | `5000` | Browser timeout in milliseconds |
 | `TOOL_TIMEOUT` | `180` | Timeout for a whole tool call, in seconds. Raise it for heavy scrapes, slow networks, or a cold-start browser. |

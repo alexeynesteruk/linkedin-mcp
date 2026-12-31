@@ -130,11 +130,10 @@ def register_feed_tools(
         """
         Get a single LinkedIn post with its full comment thread.
 
-        Use this to read the comments (and nested replies) other people left on
-        a post, for example on the authenticated user's own posts. Obtain post
-        URLs from references["feed"] (get_feed), the posts sections of
-        get_person_profile / get_my_profile, or get_company_posts. Read-only:
-        nothing is liked, replied to or posted.
+        Use a permalink supplied by the user or a verified post permalink from
+        get_feed, search_posts or get_company_posts. Never match references to
+        posts by position. Reading comments and nested replies leaves the post
+        unchanged.
 
         Args:
             post_url: Post permalink: a full or relative URL in either

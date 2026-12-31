@@ -668,7 +668,7 @@
                 }
               ],
               "default": null,
-              "description": "Maximum pagination attempts per section (same as get_person_profile)."
+              "description": "Maximum pagination attempts per section of your own profile."
             },
             "sections": {
               "anyOf": [
