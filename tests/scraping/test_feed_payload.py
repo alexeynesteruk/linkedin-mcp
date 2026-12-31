@@ -75,6 +75,14 @@ class TestBuildFeedReferences:
         # Cap is 50, mirroring _REFERENCE_CAPS["feed"] / num_posts <= 50.
         assert len(refs) == 50
 
+    def test_sidebar_links_do_not_spend_the_post_budget(self):
+        anchors = [{"href": f"https://example.org/role/{i}"} for i in range(50)]
+        post = "/feed/update/urn:li:activity:1234567890/"
+        anchors.append({"href": "https://www.linkedin.com" + post})
+        captured = "/posts/alice_x-ugcPost-1-xx"
+        refs = build_feed_references(anchors, ["https://www.linkedin.com" + captured])
+        assert [ref["url"] for ref in refs] == [post, captured]
+
     def test_non_feed_post_dom_anchors_are_filtered(self):
         # Sidebar profile / company / external anchors must not crowd
         # out SDUI permalinks — references["feed"] is feed_post-only.

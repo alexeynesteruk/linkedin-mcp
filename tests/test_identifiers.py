@@ -537,6 +537,14 @@ class TestTheParserAgreesWithABrowser:
             normalize_person_identifier(value)
 
 
+@pytest.mark.parametrize(
+    "value", ["lnkd%2ein", "%6cnkd.in", "lnkd.in%2e", "/messaging/thread/lnkd.in/"]
+)
+def test_decoded_short_link_is_not_a_thread_id(value):
+    with pytest.raises(InvalidReferenceError, match="shortened LinkedIn link"):
+        normalize_thread_id(value)
+
+
 class TestSluggedJobUrls:
     """LinkedIn serves a job under both `/jobs/view/<id>/` and
     `/jobs/view/<title>-at-<company>-<id>/`, and the slugged one is what an

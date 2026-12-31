@@ -144,7 +144,7 @@ def build_feed_references(
     """
     refs = [
         ref
-        for ref in build_references(raw_references, "feed")
+        for ref in build_references(raw_references, "feed", apply_cap=False)
         if ref["kind"] == "feed_post"
     ]
     existing = {r["url"] for r in refs}

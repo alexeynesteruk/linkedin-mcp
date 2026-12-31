@@ -650,7 +650,9 @@ def normalize_thread_id(value: str) -> str:
     ``new`` is the new-message composer, including one layer of percent-encoding
     (``%6Eew``). It is not a conversation a later call can reopen.
     """
-    thread_id = normalize_opaque_id(value, field="thread_id", route=_THREAD_ROUTE)
+    decoded = normalize_opaque_id(value, field="thread_id", route=_THREAD_ROUTE)
+    # An encoded or path-embedded lnkd.in becomes a short link after extraction.
+    thread_id = normalize_opaque_id(decoded, field="thread_id", route=_THREAD_ROUTE)
     if thread_id == "new":
         raise InvalidReferenceError(
             "thread_id refers to the new-message composer, not a conversation. "

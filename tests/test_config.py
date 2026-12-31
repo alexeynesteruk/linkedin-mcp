@@ -567,6 +567,21 @@ class TestLoaders:
 
         assert config.server.log_level == "DEBUG"
 
+    @pytest.mark.parametrize(
+        ("flag", "value", "field", "expected"),
+        [
+            ("--log-level", " debug ", "log_level", "DEBUG"),
+            ("--transport", " Streamable-HTTP ", "transport", "streamable-http"),
+        ],
+    )
+    def test_cli_choice_normalizes_case_and_spaces(self, flag, value, field, expected):
+        from linkedin_mcp_server.config import load_config
+
+        assert getattr(load_config([flag, value]).server, field) == expected
+        with pytest.raises(SystemExit) as exc:
+            load_config([flag, "invalid"])
+        assert exc.value.code == 2
+
     def test_unknown_explicit_arg_exits_with_status_two(self):
         from linkedin_mcp_server.config import load_config
 

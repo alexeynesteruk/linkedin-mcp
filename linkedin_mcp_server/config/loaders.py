@@ -492,12 +492,14 @@ def load_from_args(config: AppConfig, argv: Sequence[str]) -> AppConfig:
 
     parser.add_argument(
         "--log-level",
-        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        type=lambda value: value.strip().upper(),
+        choices=_LOG_LEVELS,
         help="Set logging level (default: WARNING)",
     )
 
     parser.add_argument(
         "--transport",
+        type=_normalize_env,
         choices=["stdio", "streamable-http"],
         default=None,
         help="Specify the transport mode (stdio or streamable-http)",
